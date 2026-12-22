@@ -1,0 +1,277 @@
+export type RoomType = 'classroom' | 'computer_lab' | 'other_lab';
+export type FacultyStatus = 'active' | 'on_leave' | 'unavailable';
+export type RoomStatus = 'available' | 'maintenance' | 'unavailable';
+export type LectureStatus = 'scheduled' | 'rescheduled' | 'affected' | 'cancelled';
+export type DisruptionResourceType = 'faculty' | 'room' | 'unknown';
+export type DisruptionStatus =
+  | 'pending'
+  | 'proposed'
+  | 'applied'
+  | 'rejected'
+  | 'needs_clarification'
+  | 'unresolvable'
+  | 'reverted';
+export type ParserSource = 'gemini' | 'fallback';
+
+export interface FacultyRecord {
+  id: string;
+  name: string;
+  title: string;
+  department: string;
+  email: string | null;
+  qualifiedSubjects: string[];
+  status: FacultyStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ClassRecord {
+  id: string;
+  name: string;
+  department: string;
+  semester: number;
+  studentCount: number;
+}
+
+export interface SubjectRecord {
+  id: string;
+  code: string;
+  name: string;
+  isLab: boolean;
+  requiredRoomType: RoomType;
+}
+
+export interface RoomRecord {
+  id: string;
+  roomNumber: string;
+  displayName: string;
+  roomType: RoomType;
+  capacity: number;
+  building: string;
+  status: RoomStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TimetableEntry {
+  id: string;
+  scheduleDate: string;
+  startTime: string; // HH:MM
+  endTime: string; // HH:MM
+  classId: string;
+  className: string;
+  subjectId: string;
+  subjectName: string;
+  isLab: boolean;
+  requiredRoomType: RoomType;
+  facultyId: string;
+  facultyName: string;
+  roomId: string;
+  roomName: string;
+  roomType: RoomType;
+  status: LectureStatus;
+  isModified: boolean;
+  originalStartTime?: string | null;
+  originalEndTime?: string | null;
+  originalFacultyId?: string | null;
+  originalFacultyName?: string | null;
+  originalRoomId?: string | null;
+  originalRoomName?: string | null;
+  lastChangeReason?: string | null;
+  lastDisruptionId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ResourceAvailabilityRecord {
+  id: string;
+  resourceType: 'faculty' | 'room';
+  facultyId: string | null;
+  roomId: string | null;
+  resourceName: string;
+  availableDate: string;
+  startTime: string; // HH:MM
+  endTime: string; // HH:MM
+  isActive: boolean;
+  notes: string | null;
+}
+
+export interface AdditionalResourceRef {
+  resourceType: 'faculty' | 'room';
+  resourceName: string;
+}
+
+export interface ParsedDisruption {
+  resourceType: DisruptionResourceType;
+  resourceName: string | null;
+  additionalResources?: AdditionalResourceRef[];
+  unavailableFrom: string | null; // HH:MM
+  unavailableUntil: string | null; // HH:MM
+  date: string; // YYYY-MM-DD
+  reason: string;
+  requiresClarification: boolean;
+  clarificationQuestion?: string | null;
+  clarificationOptions?: string[];
+  parserSource: ParserSource;
+  parserWarning?: string;
+}
+
+export interface AllocationSnapshot {
+  startTime: string;
+  endTime: string;
+  facultyId: string;
+  facultyName: string;
+  roomId: string;
+  roomName: string;
+}
+
+export interface ProposedChange {
+  timetableId: string;
+  className: string;
+  subjectName: string;
+  isLab: boolean;
+  requiredRoomType: RoomType;
+  original: AllocationSnapshot;
+  updated: AllocationSnapshot;
+  reason: string;
+  changedFields: Array<'time' | 'faculty' | 'room'>;
+  isRepair: boolean;
+  subjectExpertiseVerified: boolean;
+  validationChecks: {
+    noFacultyClash: boolean;
+    noClassClash: boolean;
+    noRoomClash: boolean;
+    roomTypeValid: boolean;
+    availabilityValid: boolean;
+    subjectQualified: boolean;
+    subjectExpertiseVerified: boolean;
+  };
+  noticeText: string;
+}
+
+export interface UnresolvableLecture {
+  timetableId: string;
+  className: string;
+  subjectName: string;
+  startTime: string;
+  endTime: string;
+  facultyName: string;
+  roomName: string;
+  isLab: boolean;
+  reason: string;
+  blockedDetails: string[];
+}
+
+export interface ValidationIssue {
+  type:
+    | 'faculty_clash'
+    | 'class_clash'
+    | 'room_clash'
+    | 'room_type_mismatch'
+    | 'availability_violation'
+    | 'disruption_violation'
+    | 'subject_qualification';
+  severity: 'error';
+  timetableIds: string[];
+  message: string;
+}
+
+export interface ValidationReport {
+  isValid: boolean;
+  checkedLectures: number;
+  issues: ValidationIssue[];
+  summary: string;
+}
+
+export interface DisruptionRecord {
+  id: string;
+  message: string;
+  disruptionDate: string;
+  resourceType: DisruptionResourceType;
+  resourceName: string | null;
+  additionalResources?: AdditionalResourceRef[];
+  facultyId: string | null;
+  roomId: string | null;
+  unavailableFrom: string | null;
+  unavailableUntil: string | null;
+  reason: string;
+  parserSource: ParserSource;
+  requiresClarification: boolean;
+  clarificationQuestion: string | null;
+  status: DisruptionStatus;
+  affectedCount: number;
+  baseScheduleVersion?: number;
+  proposedChanges: ProposedChange[];
+  unresolvableLectures: UnresolvableLecture[];
+  validationReport?: ValidationReport;
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface HistoryRecord {
+  id: string;
+  batchId: string;
+  disruptionId: string;
+  timetableId: string;
+  disruptionMessage: string;
+  className: string;
+  subjectName: string;
+  originalAllocation: AllocationSnapshot;
+  updatedAllocation: AllocationSnapshot;
+  changeReason: string;
+  isRepair: boolean;
+  coordinatorAction: 'applied' | 'reverted' | 'rejected';
+  status: 'applied' | 'reverted';
+  performedBy: string | null;
+  revertedAt: string | null;
+  createdAt: string;
+}
+
+export interface NotificationRecord {
+  id: string;
+  disruptionId: string | null;
+  timetableId: string | null;
+  batchId: string | null;
+  className: string;
+  subjectName: string;
+  noticeText: string;
+  originalDetails: string;
+  updatedDetails: string;
+  scheduleTime: string;
+  newFaculty: string;
+  newRoom: string;
+  status: 'draft' | 'sent';
+  sentAt: string | null;
+  createdAt: string;
+}
+
+export interface ActiveUnavailabilityBlock {
+  resourceType: 'faculty' | 'room';
+  resourceId: string;
+  resourceName: string;
+  from: string; // HH:MM
+  until: string; // HH:MM
+  reason: string;
+  disruptionId?: string;
+}
+
+export interface SchedulePlanResult {
+  affectedLectures: TimetableEntry[];
+  proposedChanges: ProposedChange[];
+  unresolvableLectures: UnresolvableLecture[];
+  proposedTimetable: TimetableEntry[];
+  validationReport: ValidationReport;
+  hasFullSolution: boolean;
+  hasPartialSolution: boolean;
+  summary: string;
+}
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  fullName: string;
+  role: 'admin' | 'coordinator' | 'viewer';
+  department: string;
+  isDemo: boolean;
+}

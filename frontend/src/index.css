@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
+  --font-display: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+
+  --color-cr-bg: #F4F8FF;
+  --color-cr-bg-secondary: #EAF3FF;
+  --color-cr-sidebar: #E5F0FF;
+  --color-cr-primary: #397FC1;
+  --color-cr-primary-hover: #2E6DA8;
+  --color-cr-secondary: #78AEE8;
+  --color-cr-light: #CFE4FF;
+  --color-cr-navy: #193451;
+  --color-cr-muted: #71839B;
+  --color-cr-card: #FFFFFF;
+  --color-cr-success-bg: #DDF5E8;
+  --color-cr-success-text: #166534;
+  --color-cr-warning-bg: #FFF0D6;
+  --color-cr-warning-text: #92400E;
+  --color-cr-error-bg: #FFE4E4;
+  --color-cr-error-text: #991B1B;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #F4F8FF;
+    color: #193451;
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, h5 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  body {
+    overflow-x: hidden;
+  }
+}
+
+.cr-card {
+  background-color: #FFFFFF;
+  border: 1px solid rgba(57, 127, 193, 0.12);
+  border-radius: 16px;
+  box-shadow: 0 2px 12px rgba(25, 52, 81, 0.04), 0 1px 2px rgba(25, 52, 81, 0.02);
+}
+
+.cr-card-hover {
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.cr-card-hover:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 28px rgba(57, 127, 193, 0.1), 0 2px 6px rgba(25, 52, 81, 0.04);
+  border-color: rgba(57, 127, 193, 0.24);
+}
+
+.cr-soft-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.cr-soft-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cr-soft-scroll::-webkit-scrollbar-thumb {
+  background: #CFE4FF;
+  border-radius: 9999px;
+}
+
+.cr-soft-scroll::-webkit-scrollbar-thumb:hover {
+  background: #78AEE8;
+}
