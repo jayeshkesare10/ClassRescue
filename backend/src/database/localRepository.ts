@@ -19,6 +19,7 @@ import {
   ApplyBatchInput,
   CreateDisruptionInput,
   DataRepository,
+  StaleProposalError,
 } from './repository.js';
 import { buildInitialSeedState, LocalStoreState } from './seedData.js';
 
@@ -49,7 +50,12 @@ export class LocalRepository implements DataRepository {
         const raw = fs.readFileSync(this.storePath, 'utf-8');
         const parsed = JSON.parse(raw) as LocalStoreState;
         if (parsed && Array.isArray(parsed.timetable) && Array.isArray(parsed.faculty)) {
-          this.state = parsed;
+          this.state = {
+            ...parsed,
+            scheduleVersion: typeof parsed.scheduleVersion === 'number' && parsed.scheduleVersion >= 1
+              ? parsed.scheduleVersion
+              : 1,
+          };
           return;
         }
       } catch {
@@ -101,23 +107,57 @@ export class LocalRepository implements DataRepository {
   }
 
   async getActiveUnavailabilityBlocks(_date?: string): Promise<ActiveUnavailabilityBlock[]> {
-    return this.state.disruptions
-      .filter(
-        (d) =>
-          d.status === 'applied' &&
-          (d.resourceType === 'faculty' || d.resourceType === 'room') &&
-          Boolean(d.facultyId || d.roomId) &&
-          Boolean(d.unavailableFrom && d.unavailableUntil)
-      )
-      .map((d) => ({
-        resourceType: d.resourceType as 'faculty' | 'room',
-        resourceId: (d.resourceType === 'faculty' ? d.facultyId : d.roomId)!,
-        resourceName: d.resourceName ?? 'Unknown',
-        from: d.unavailableFrom!,
-        until: d.unavailableUntil!,
-        reason: d.reason,
-        disruptionId: d.id,
-      }));
+    const blocks: ActiveUnavailabilityBlock[] = [];
+    for (const d of this.state.disruptions) {
+      if (d.status !== 'applied' || !d.unavailableFrom || !d.unavailableUntil) continue;
+      if ((d.resourceType === 'faculty' || d.resourceType === 'room') && (d.facultyId || d.roomId)) {
+        blocks.push({
+          resourceType: d.resourceType,
+          resourceId: (d.resourceType === 'faculty' ? d.facultyId : d.roomId)!,
+          resourceName: d.resourceName ?? 'Unknown',
+          from: d.unavailableFrom,
+          until: d.unavailableUntil,
+          reason: d.reason,
+          disruptionId: d.id,
+        });
+      }
+      if (d.additionalResources && d.additionalResources.length > 0) {
+        for (const extra of d.additionalResources) {
+          if (extra.resourceType === 'faculty') {
+            const f = this.state.faculty.find((x) => x.name.toLowerCase() === extra.resourceName.toLowerCase());
+            if (f) {
+              blocks.push({
+                resourceType: 'faculty',
+                resourceId: f.id,
+                resourceName: f.name,
+                from: d.unavailableFrom,
+                until: d.unavailableUntil,
+                reason: d.reason,
+                disruptionId: d.id,
+              });
+            }
+          } else {
+            const r = this.state.rooms.find((x) => x.displayName.toLowerCase() === extra.resourceName.toLowerCase());
+            if (r) {
+              blocks.push({
+                resourceType: 'room',
+                resourceId: r.id,
+                resourceName: r.displayName,
+                from: d.unavailableFrom,
+                until: d.unavailableUntil,
+                reason: d.reason,
+                disruptionId: d.id,
+              });
+            }
+          }
+        }
+      }
+    }
+    return blocks;
+  }
+
+  async getScheduleVersion(_date?: string): Promise<number> {
+    return this.state.scheduleVersion || 1;
   }
 
   async updateFacultyStatus(id: string, status: FacultyRecord['status']): Promise<FacultyRecord> {
@@ -220,11 +260,17 @@ export class LocalRepository implements DataRepository {
 
   async applyRescheduleBatch(
     input: ApplyBatchInput
-  ): Promise<{ batchId: string; appliedCount: number }> {
+  ): Promise<{ batchId: string; appliedCount: number; scheduleVersion: number }> {
     const disruption = this.state.disruptions.find((d) => d.id === input.disruptionId);
     if (!disruption) throw new Error('Disruption not found');
     if (disruption.status === 'applied') {
       throw new Error('This disruption proposal has already been applied.');
+    }
+
+    const currentVersion = this.state.scheduleVersion || 1;
+    const expectedVersion = input.expectedScheduleVersion ?? disruption.baseScheduleVersion;
+    if (typeof expectedVersion === 'number' && expectedVersion !== currentVersion) {
+      throw new StaleProposalError(expectedVersion, currentVersion);
     }
 
     // Clone state for atomic commit (rollback on any failure)
@@ -331,8 +377,13 @@ export class LocalRepository implements DataRepository {
         throw new Error(`Atomic validation failed: ${check.issues[0].message}`);
       }
 
+      this.state.scheduleVersion = (this.state.scheduleVersion || 1) + 1;
       this.persist();
-      return { batchId, appliedCount: input.changes.length };
+      return {
+        batchId,
+        appliedCount: input.changes.length,
+        scheduleVersion: this.state.scheduleVersion,
+      };
     } catch (err) {
       // Atomic rollback on error
       this.state = snapshot;
@@ -342,7 +393,7 @@ export class LocalRepository implements DataRepository {
 
   async undoLastBatch(
     _performedBy: string
-  ): Promise<{ batchId: string; revertedCount: number; disruptionMessage: string }> {
+  ): Promise<{ batchId: string; revertedCount: number; disruptionMessage: string; scheduleVersion: number }> {
     const latestApplied = this.state.history.find((h) => h.status === 'applied');
     if (!latestApplied) {
       throw new Error('No applied rescheduling change is available to undo.');
@@ -444,11 +495,13 @@ export class LocalRepository implements DataRepository {
         throw new Error(`Cannot undo safely: ${validation.issues[0].message}`);
       }
 
+      this.state.scheduleVersion = (this.state.scheduleVersion || 1) + 1;
       this.persist();
       return {
         batchId,
         revertedCount: batchEntries.length,
         disruptionMessage: latestApplied.disruptionMessage,
+        scheduleVersion: this.state.scheduleVersion,
       };
     } catch (err) {
       this.state = snapshot;
@@ -478,3 +531,4 @@ export class LocalRepository implements DataRepository {
     this.persist();
   }
 }
+

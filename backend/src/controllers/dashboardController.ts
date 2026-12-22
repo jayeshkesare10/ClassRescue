@@ -1,10 +1,11 @@
-import { Request, Response } from 'express';
-import { getRepository } from '../database/index.js';
+import { Response } from 'express';
+import { getRepositoryForUser } from '../database/index.js';
+import { AuthenticatedRequest } from '../middleware/auth.js';
 import { validateTimetable } from '../scheduling/validator.js';
 
-export async function getDashboardOverview(_req: Request, res: Response): Promise<void> {
-  const repo = getRepository();
-  const [timetable, faculty, rooms, availability, disruptions, history, notifications, activeBlocks] =
+export async function getDashboardOverview(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const repo = await getRepositoryForUser(req.user);
+  const [timetable, faculty, rooms, availability, disruptions, history, notifications, activeBlocks, scheduleVersion] =
     await Promise.all([
       repo.getTimetable(),
       repo.getFaculty(),
@@ -14,6 +15,7 @@ export async function getDashboardOverview(_req: Request, res: Response): Promis
       repo.getHistory(),
       repo.getNotifications(),
       repo.getActiveUnavailabilityBlocks(),
+      repo.getScheduleVersion(),
     ]);
 
   const activeDisruptions = disruptions.filter((d) => d.status === 'applied');
@@ -37,6 +39,7 @@ export async function getDashboardOverview(_req: Request, res: Response): Promis
       activeDisruptions: activeDisruptions.length,
       rescheduledLectures: rescheduledLectures.length,
       pendingNotices: notifications.filter((n) => n.status === 'draft').length,
+      scheduleVersion,
     },
     validation,
     timetable,
@@ -61,6 +64,7 @@ export async function getDashboardOverview(_req: Request, res: Response): Promis
       dataMode: repo.mode,
       aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       aiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.8-flash',
+      scheduleVersion,
     },
   });
 }

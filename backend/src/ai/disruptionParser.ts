@@ -91,7 +91,34 @@ export async function parseDisruptionMessage(
         ],
       };
     }
+
+    if (parsed.additionalResources && parsed.additionalResources.length > 0) {
+      const normalizedExtras = [];
+      for (const extra of parsed.additionalResources) {
+        if (extra.resourceType === 'faculty') {
+          const match = faculty.find(
+            (f) => f.name.toLowerCase() === extra.resourceName.toLowerCase().trim()
+          );
+          if (match) {
+            normalizedExtras.push({ resourceType: 'faculty' as const, resourceName: match.name });
+          }
+        } else if (extra.resourceType === 'room') {
+          const normName = extra.resourceName.toLowerCase().trim();
+          const match = rooms.find(
+            (r) =>
+              r.displayName.toLowerCase() === normName ||
+              r.roomNumber.toLowerCase() === normName ||
+              `room ${r.roomNumber}`.toLowerCase() === normName
+          );
+          if (match) {
+            normalizedExtras.push({ resourceType: 'room' as const, resourceName: match.displayName });
+          }
+        }
+      }
+      parsed.additionalResources = normalizedExtras;
+    }
   }
 
   return parsed;
 }
+

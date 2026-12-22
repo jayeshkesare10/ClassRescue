@@ -103,3 +103,4 @@ export function HeroIllustration() {
     </motion.div>
   );
 }
+

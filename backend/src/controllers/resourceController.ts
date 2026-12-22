@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import { z } from 'zod';
-import { getRepository } from '../database/index.js';
+import { getRepositoryForUser } from '../database/index.js';
 import { AuthenticatedRequest } from '../middleware/auth.js';
 import { HttpError } from '../middleware/errorHandler.js';
 import { getTodayISODate, normalizeTime, parseTimeToMinutes } from '../scheduling/timeUtils.js';
@@ -22,8 +22,8 @@ const AddAvailabilitySchema = z.object({
   notes: z.string().max(200).nullable().optional(),
 });
 
-export async function getResources(_req: AuthenticatedRequest, res: Response): Promise<void> {
-  const repo = getRepository();
+export async function getResources(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const repo = await getRepositoryForUser(req.user);
   const [faculty, rooms, classes, subjects, availability] = await Promise.all([
     repo.getFaculty(),
     repo.getRooms(),
@@ -36,14 +36,14 @@ export async function getResources(_req: AuthenticatedRequest, res: Response): P
 
 export async function updateFacultyStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
   const { status } = UpdateFacultyStatusSchema.parse(req.body);
-  const repo = getRepository();
+  const repo = await getRepositoryForUser(req.user);
   const updated = await repo.updateFacultyStatus(String(req.params.id), status);
   res.json({ faculty: updated });
 }
 
 export async function updateRoomStatus(req: AuthenticatedRequest, res: Response): Promise<void> {
   const { status } = UpdateRoomStatusSchema.parse(req.body);
-  const repo = getRepository();
+  const repo = await getRepositoryForUser(req.user);
   const updated = await repo.updateRoomStatus(String(req.params.id), status);
   res.json({ room: updated });
 }
@@ -64,7 +64,7 @@ export async function addAvailability(req: AuthenticatedRequest, res: Response):
     throw new HttpError(400, 'Room ID is required.');
   }
 
-  const repo = getRepository();
+  const repo = await getRepositoryForUser(req.user);
   const record = await repo.addAvailability({
     resourceType: body.resourceType,
     facultyId: body.resourceType === 'faculty' ? body.facultyId ?? null : null,
@@ -78,7 +78,7 @@ export async function addAvailability(req: AuthenticatedRequest, res: Response):
 }
 
 export async function deleteAvailability(req: AuthenticatedRequest, res: Response): Promise<void> {
-  const repo = getRepository();
+  const repo = await getRepositoryForUser(req.user);
   await repo.deleteAvailability(String(req.params.id));
   res.json({ message: 'Availability slot removed.' });
 }

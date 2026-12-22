@@ -1,17 +1,19 @@
-import { Request, Response } from 'express';
-import { getRepository } from '../database/index.js';
+import { Response } from 'express';
+import { getRepositoryForUser } from '../database/index.js';
+import { AuthenticatedRequest } from '../middleware/auth.js';
 import { validateTimetable } from '../scheduling/validator.js';
 
-export async function getTimetable(req: Request, res: Response): Promise<void> {
-  const repo = getRepository();
+export async function getTimetable(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const repo = await getRepositoryForUser(req.user);
   const date = typeof req.query.date === 'string' ? req.query.date : undefined;
 
-  const [entries, faculty, rooms, availability, activeBlocks] = await Promise.all([
+  const [entries, faculty, rooms, availability, activeBlocks, scheduleVersion] = await Promise.all([
     repo.getTimetable(date),
     repo.getFaculty(),
     repo.getRooms(),
     repo.getAvailability(date),
     repo.getActiveUnavailabilityBlocks(date),
+    repo.getScheduleVersion(date),
   ]);
 
   const validation = validateTimetable(entries, {
@@ -46,6 +48,7 @@ export async function getTimetable(req: Request, res: Response): Promise<void> {
     entries: filtered,
     totalCount: entries.length,
     validation,
+    scheduleVersion,
     dataMode: repo.mode,
   });
 }

@@ -75,3 +75,18 @@ CREATE POLICY "notifications_read_auth" ON public.notifications
   FOR SELECT TO authenticated USING (true);
 CREATE POLICY "notifications_write_coord" ON public.notifications
   FOR ALL TO authenticated USING (public.is_coordinator()) WITH CHECK (public.is_coordinator());
+
+-- VERSIONING & OVERRIDES
+ALTER TABLE public.schedule_versions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.timetable_overrides ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "schedule_versions_read_auth" ON public.schedule_versions
+  FOR SELECT TO authenticated USING (true);
+CREATE POLICY "schedule_versions_write_coord" ON public.schedule_versions
+  FOR ALL TO authenticated USING (public.is_coordinator()) WITH CHECK (public.is_coordinator());
+
+CREATE POLICY "timetable_overrides_read_auth" ON public.timetable_overrides
+  FOR SELECT TO authenticated USING (true);
+CREATE POLICY "timetable_overrides_write_coord" ON public.timetable_overrides
+  FOR ALL TO authenticated USING (public.is_coordinator()) WITH CHECK (public.is_coordinator());
+

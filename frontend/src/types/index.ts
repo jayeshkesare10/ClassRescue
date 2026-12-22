@@ -108,6 +108,7 @@ export interface ProposedChange {
   reason: string;
   changedFields: Array<'time' | 'faculty' | 'room'>;
   isRepair: boolean;
+  subjectExpertiseVerified?: boolean;
   validationChecks: {
     noFacultyClash: boolean;
     noClassClash: boolean;
@@ -115,6 +116,7 @@ export interface ProposedChange {
     roomTypeValid: boolean;
     availabilityValid: boolean;
     subjectQualified: boolean;
+    subjectExpertiseVerified?: boolean;
   };
   noticeText: string;
 }
@@ -146,9 +148,15 @@ export interface ValidationReport {
   summary: string;
 }
 
+export interface AdditionalResourceRef {
+  resourceType: 'faculty' | 'room';
+  resourceName: string;
+}
+
 export interface ParsedDisruption {
   resourceType: 'faculty' | 'room' | 'unknown';
   resourceName: string | null;
+  additionalResources?: AdditionalResourceRef[];
   unavailableFrom: string | null;
   unavailableUntil: string | null;
   date: string;
@@ -166,6 +174,7 @@ export interface DisruptionRecord {
   disruptionDate: string;
   resourceType: 'faculty' | 'room' | 'unknown';
   resourceName: string | null;
+  additionalResources?: AdditionalResourceRef[];
   unavailableFrom: string | null;
   unavailableUntil: string | null;
   reason: string;
@@ -174,6 +183,7 @@ export interface DisruptionRecord {
   clarificationQuestion: string | null;
   status: 'pending' | 'proposed' | 'applied' | 'rejected' | 'needs_clarification' | 'unresolvable' | 'reverted';
   affectedCount: number;
+  baseScheduleVersion?: number;
   proposedChanges: ProposedChange[];
   unresolvableLectures: UnresolvableLecture[];
   validationReport?: ValidationReport;
@@ -228,6 +238,7 @@ export interface DashboardOverview {
     activeDisruptions: number;
     rescheduledLectures: number;
     pendingNotices: number;
+    scheduleVersion?: number;
   };
   validation: ValidationReport;
   timetable: TimetableEntry[];
@@ -241,6 +252,7 @@ export interface DashboardOverview {
     dataMode: 'supabase' | 'local_demo';
     aiConfigured: boolean;
     aiModel: string;
+    scheduleVersion?: number;
   };
 }
 
@@ -250,6 +262,7 @@ export interface AnalyseResponse {
   requiresClarification: boolean;
   clarificationQuestion?: string;
   clarificationOptions?: string[];
+  scheduleVersion?: number;
   plan?: {
     affectedLectures: TimetableEntry[];
     proposedChanges: ProposedChange[];
@@ -262,3 +275,4 @@ export interface AnalyseResponse {
   };
   currentTimetable?: TimetableEntry[];
 }
+

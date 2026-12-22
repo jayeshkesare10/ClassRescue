@@ -8,11 +8,13 @@
   --color-cr-bg-secondary: #EAF3FF;
   --color-cr-sidebar: #E5F0FF;
   --color-cr-primary: #397FC1;
-  --color-cr-primary-hover: #2E6DA8;
+  --color-cr-primary-aa: #2F6FA9;
+  --color-cr-primary-hover: #275E91;
+  --color-cr-accent-text: #2B679E;
   --color-cr-secondary: #78AEE8;
   --color-cr-light: #CFE4FF;
   --color-cr-navy: #193451;
-  --color-cr-muted: #71839B;
+  --color-cr-muted: #51637A;
   --color-cr-card: #FFFFFF;
   --color-cr-success-bg: #DDF5E8;
   --color-cr-success-text: #166534;
@@ -74,3 +76,4 @@
 .cr-soft-scroll::-webkit-scrollbar-thumb:hover {
   background: #78AEE8;
 }
+

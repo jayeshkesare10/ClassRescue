@@ -17,6 +17,7 @@ import {
   ApplyBatchInput,
   CreateDisruptionInput,
   DataRepository,
+  StaleProposalError,
 } from './repository.js';
 
 function hhmm(val: string | null | undefined): string {
@@ -204,22 +205,69 @@ export class SupabaseRepository implements DataRepository {
   }
 
   async getActiveUnavailabilityBlocks(): Promise<ActiveUnavailabilityBlock[]> {
-    const { data, error } = await this.client
-      .from('disruptions')
-      .select('*')
-      .eq('status', 'applied');
+    const [{ data, error }, faculty, rooms] = await Promise.all([
+      this.client.from('disruptions').select('*').eq('status', 'applied'),
+      this.getFaculty(),
+      this.getRooms(),
+    ]);
     if (error) throw new Error(error.message);
-    return (data ?? [])
-      .filter((d) => (d.resource_type === 'faculty' || d.resource_type === 'room') && (d.faculty_id || d.room_id) && d.unavailable_from && d.unavailable_until)
-      .map((d) => ({
-        resourceType: d.resource_type,
-        resourceId: d.resource_type === 'faculty' ? d.faculty_id : d.room_id,
-        resourceName: d.resource_name ?? 'Unknown',
-        from: hhmm(d.unavailable_from),
-        until: hhmm(d.unavailable_until),
-        reason: d.reason ?? 'Unavailable',
-        disruptionId: d.id,
-      }));
+    const blocks: ActiveUnavailabilityBlock[] = [];
+    for (const d of data ?? []) {
+      if (!d.unavailable_from || !d.unavailable_until) continue;
+      if ((d.resource_type === 'faculty' || d.resource_type === 'room') && (d.faculty_id || d.room_id)) {
+        blocks.push({
+          resourceType: d.resource_type,
+          resourceId: d.resource_type === 'faculty' ? d.faculty_id : d.room_id,
+          resourceName: d.resource_name ?? 'Unknown',
+          from: hhmm(d.unavailable_from),
+          until: hhmm(d.unavailable_until),
+          reason: d.reason ?? 'Unavailable',
+          disruptionId: d.id,
+        });
+      }
+      const extras = Array.isArray(d.additional_resources) ? d.additional_resources : [];
+      for (const extra of extras) {
+        if (extra.resourceType === 'faculty') {
+          const f = faculty.find((x) => x.name.toLowerCase() === String(extra.resourceName).toLowerCase());
+          if (f) {
+            blocks.push({
+              resourceType: 'faculty',
+              resourceId: f.id,
+              resourceName: f.name,
+              from: hhmm(d.unavailable_from),
+              until: hhmm(d.unavailable_until),
+              reason: d.reason ?? 'Unavailable',
+              disruptionId: d.id,
+            });
+          }
+        } else if (extra.resourceType === 'room') {
+          const r = rooms.find((x) => x.displayName.toLowerCase() === String(extra.resourceName).toLowerCase());
+          if (r) {
+            blocks.push({
+              resourceType: 'room',
+              resourceId: r.id,
+              resourceName: r.displayName,
+              from: hhmm(d.unavailable_from),
+              until: hhmm(d.unavailable_until),
+              reason: d.reason ?? 'Unavailable',
+              disruptionId: d.id,
+            });
+          }
+        }
+      }
+    }
+    return blocks;
+  }
+
+  async getScheduleVersion(date?: string): Promise<number> {
+    const targetDate = date ?? getTodayISODate();
+    const { data, error } = await this.client
+      .from('schedule_versions')
+      .select('version')
+      .eq('schedule_date', targetDate)
+      .maybeSingle();
+    if (error) return 1;
+    return data?.version ?? 1;
   }
 
   async updateFacultyStatus(id: string, status: FacultyRecord['status']): Promise<FacultyRecord> {
@@ -316,6 +364,7 @@ export class SupabaseRepository implements DataRepository {
       disruptionDate: d.disruption_date,
       resourceType: d.resource_type,
       resourceName: d.resource_name,
+      additionalResources: Array.isArray(d.additional_resources) ? d.additional_resources : [],
       facultyId: d.faculty_id,
       roomId: d.room_id,
       unavailableFrom: d.unavailable_from ? hhmm(d.unavailable_from) : null,
@@ -326,6 +375,7 @@ export class SupabaseRepository implements DataRepository {
       clarificationQuestion: d.clarification_question,
       status: d.status,
       affectedCount: d.affected_count ?? 0,
+      baseScheduleVersion: typeof d.base_schedule_version === 'number' ? d.base_schedule_version : undefined,
       proposedChanges: isArray ? payload : payload.changes ?? [],
       unresolvableLectures: isArray ? [] : payload.unresolvable ?? [],
       validationReport: isArray ? undefined : payload.validationReport,
@@ -362,6 +412,7 @@ export class SupabaseRepository implements DataRepository {
         disruption_date: input.disruptionDate,
         resource_type: input.resourceType,
         resource_name: input.resourceName,
+        additional_resources: input.additionalResources ?? [],
         faculty_id: input.facultyId,
         room_id: input.roomId,
         unavailable_from: input.unavailableFrom,
@@ -372,6 +423,7 @@ export class SupabaseRepository implements DataRepository {
         clarification_question: input.clarificationQuestion,
         status: input.status,
         affected_count: input.affectedCount,
+        base_schedule_version: input.baseScheduleVersion ?? null,
         proposed_changes: {
           changes: input.proposedChanges,
           unresolvable: input.unresolvableLectures,
@@ -396,7 +448,9 @@ export class SupabaseRepository implements DataRepository {
     return this.mapDisruption(data);
   }
 
-  async applyRescheduleBatch(input: ApplyBatchInput): Promise<{ batchId: string; appliedCount: number }> {
+  async applyRescheduleBatch(
+    input: ApplyBatchInput
+  ): Promise<{ batchId: string; appliedCount: number; scheduleVersion: number }> {
     const batchId = crypto.randomUUID();
     const { data, error } = await this.client.rpc('apply_reschedule_batch', {
       p_batch_id: batchId,
@@ -405,68 +459,37 @@ export class SupabaseRepository implements DataRepository {
       p_performed_by: input.performedBy,
       p_changes: input.changes,
       p_notices: input.notices,
+      p_expected_version: input.expectedScheduleVersion ?? null,
     });
-    if (error) throw new Error(error.message);
+    if (error) {
+      if (error.message.includes('STALE_PROPOSAL')) {
+        const match = error.message.match(/version (\d+).*version (\d+)/);
+        throw new StaleProposalError(
+          match ? Number(match[1]) : input.expectedScheduleVersion ?? 0,
+          match ? Number(match[2]) : 0
+        );
+      }
+      throw new Error(error.message);
+    }
     return {
       batchId: data?.batchId ?? batchId,
       appliedCount: data?.appliedCount ?? input.changes.length,
+      scheduleVersion: data?.scheduleVersion ?? (input.expectedScheduleVersion ?? 1) + 1,
     };
   }
 
-  async undoLastBatch(): Promise<{ batchId: string; revertedCount: number; disruptionMessage: string }> {
-    const { data: latest, error } = await this.client
-      .from('rescheduling_history')
-      .select('*')
-      .eq('status', 'applied')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
+  async undoLastBatch(
+    performedBy: string
+  ): Promise<{ batchId: string; revertedCount: number; disruptionMessage: string; scheduleVersion: number }> {
+    const { data, error } = await this.client.rpc('undo_last_batch', {
+      p_performed_by: performedBy,
+    });
     if (error) throw new Error(error.message);
-    if (!latest) throw new Error('No applied rescheduling change is available to undo.');
-
-    const { data: batchRows, error: batchErr } = await this.client
-      .from('rescheduling_history')
-      .select('*')
-      .eq('batch_id', latest.batch_id)
-      .eq('status', 'applied');
-    if (batchErr) throw new Error(batchErr.message);
-
-    for (const h of batchRows ?? []) {
-      await this.client
-        .from('timetable')
-        .update({
-          start_time: h.original_allocation.startTime,
-          end_time: h.original_allocation.endTime,
-          faculty_id: h.original_allocation.facultyId,
-          room_id: h.original_allocation.roomId,
-          status: 'scheduled',
-          is_modified: false,
-          original_start_time: null,
-          original_end_time: null,
-          original_faculty_id: null,
-          original_room_id: null,
-          last_change_reason: null,
-          last_disruption_id: null,
-        })
-        .eq('id', h.timetable_id);
-
-      await this.client
-        .from('rescheduling_history')
-        .update({ status: 'reverted', coordinator_action: 'reverted', reverted_at: new Date().toISOString() })
-        .eq('id', h.id);
-    }
-
-    await this.client
-      .from('disruptions')
-      .update({ status: 'reverted' })
-      .eq('id', latest.disruption_id);
-
-    await this.client.from('notifications').delete().eq('batch_id', latest.batch_id);
-
     return {
-      batchId: latest.batch_id,
-      revertedCount: (batchRows ?? []).length,
-      disruptionMessage: latest.disruption_message,
+      batchId: data.batchId,
+      revertedCount: data.revertedCount,
+      disruptionMessage: data.disruptionMessage,
+      scheduleVersion: data.scheduleVersion ?? 1,
     };
   }
 
@@ -552,3 +575,4 @@ export class SupabaseRepository implements DataRepository {
     throw new Error('Demo reset is disabled in production Supabase mode. Use SQL seed scripts instead.');
   }
 }
+

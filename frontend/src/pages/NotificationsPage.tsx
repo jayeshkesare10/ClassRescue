@@ -178,3 +178,4 @@ export function NotificationsPage() {
     </div>
   );
 }
+

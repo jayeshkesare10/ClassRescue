@@ -22,6 +22,7 @@ build/
 *.tsbuildinfo
 
 # Local demo runtime store
+data/
 backend/data/
 *.local.json
 
@@ -44,3 +45,4 @@ Thumbs.db
 # Coverage & testing
 coverage/
 .nyc_output/
+

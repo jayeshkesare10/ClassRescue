@@ -74,3 +74,4 @@ router.post('/availability', requireAuth, asyncHandler(addAvailability));
 router.delete('/availability/:id', requireAuth, asyncHandler(deleteAvailability));
 
 export default router;
+

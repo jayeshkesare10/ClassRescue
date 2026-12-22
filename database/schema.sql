@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS public.disruptions (
   disruption_date DATE NOT NULL DEFAULT CURRENT_DATE,
   resource_type TEXT NOT NULL CHECK (resource_type IN ('faculty', 'room', 'unknown')),
   resource_name TEXT,
+  additional_resources JSONB NOT NULL DEFAULT '[]'::jsonb,
   faculty_id UUID REFERENCES public.faculty(id) ON DELETE SET NULL,
   room_id UUID REFERENCES public.rooms(id) ON DELETE SET NULL,
   unavailable_from TIME,
@@ -138,6 +139,7 @@ CREATE TABLE IF NOT EXISTS public.disruptions (
   status TEXT NOT NULL DEFAULT 'pending'
     CHECK (status IN ('pending', 'proposed', 'applied', 'rejected', 'needs_clarification', 'unresolvable', 'reverted')),
   affected_count INTEGER NOT NULL DEFAULT 0,
+  base_schedule_version INTEGER,
   proposed_changes JSONB DEFAULT '[]'::jsonb,
   created_by TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -197,6 +199,31 @@ CREATE TABLE IF NOT EXISTS public.notifications (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- 11. SCHEDULE_VERSIONS (optimistic concurrency control per day)
+CREATE TABLE IF NOT EXISTS public.schedule_versions (
+  schedule_date DATE PRIMARY KEY,
+  version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 12. TIMETABLE_OVERRIDES (dated overrides keeping base schedule history auditable)
+CREATE TABLE IF NOT EXISTS public.timetable_overrides (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  schedule_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  timetable_id UUID NOT NULL REFERENCES public.timetable(id) ON DELETE CASCADE,
+  disruption_id UUID NOT NULL REFERENCES public.disruptions(id) ON DELETE CASCADE,
+  batch_id UUID NOT NULL,
+  start_time TIME NOT NULL,
+  end_time TIME NOT NULL,
+  faculty_id UUID NOT NULL REFERENCES public.faculty(id) ON DELETE RESTRICT,
+  room_id UUID NOT NULL REFERENCES public.rooms(id) ON DELETE RESTRICT,
+  reason TEXT NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  CONSTRAINT valid_override_time CHECK (end_time > start_time)
+);
+
 -- Indexes for fast querying and conflict detection
 CREATE INDEX IF NOT EXISTS idx_timetable_date ON public.timetable(schedule_date);
 CREATE INDEX IF NOT EXISTS idx_timetable_faculty_time ON public.timetable(faculty_id, start_time, end_time);
@@ -208,6 +235,8 @@ CREATE INDEX IF NOT EXISTS idx_disruptions_status ON public.disruptions(status, 
 CREATE INDEX IF NOT EXISTS idx_history_batch ON public.rescheduling_history(batch_id);
 CREATE INDEX IF NOT EXISTS idx_history_created ON public.rescheduling_history(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notifications_created ON public.notifications(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_overrides_date_active ON public.timetable_overrides(schedule_date, is_active);
+CREATE INDEX IF NOT EXISTS idx_overrides_batch ON public.timetable_overrides(batch_id);
 
 -- Attach updated_at triggers
 DO $$
@@ -217,7 +246,8 @@ BEGIN
   FOREACH tbl IN ARRAY ARRAY[
     'profiles', 'faculty', 'classes', 'subjects', 'rooms',
     'timetable', 'resource_availability', 'disruptions',
-    'rescheduling_history', 'notifications'
+    'rescheduling_history', 'notifications', 'schedule_versions',
+    'timetable_overrides'
   ] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS trg_%s_updated_at ON public.%I;', tbl, tbl);
     EXECUTE format(

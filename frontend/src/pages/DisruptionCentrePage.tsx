@@ -10,32 +10,37 @@ import {
   CheckCircle2,
   Copy,
   HelpCircle,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
   XCircle,
 } from 'lucide-react';
 import { Badge, Button } from '../components/common/UI';
 import { useToast } from '../contexts/ToastContext';
-import { api } from '../services/api';
+import { ApiError, api } from '../services/api';
 import { AnalyseResponse, ProposedChange } from '../types';
 import { formatShortRange, formatTime12h } from '../utils/time';
 
 const PROMPT_CHIPS = [
   {
-    label: 'Faculty is on leave',
+    label: 'Faculty leave',
     prompt: 'Patil sir is on leave after 11.',
   },
   {
-    label: 'Classroom is unavailable',
+    label: 'Room unavailable',
     prompt: 'Room 302 is unavailable from 11 AM to 1 PM.',
   },
   {
-    label: 'Laboratory issue',
+    label: 'Lab outage',
     prompt: 'Lab 2 computers are not working today.',
   },
   {
+    label: 'Both labs down',
+    prompt: 'Lab 1 and Lab 2 are both down today.',
+  },
+  {
     label: 'Ambiguous test',
-    prompt: 'Patil sir is on leave',
+    prompt: 'Sir is not coming.',
   },
 ];
 
@@ -50,6 +55,10 @@ export function DisruptionCentrePage() {
   const [result, setResult] = useState<AnalyseResponse | null>(null);
   const [applied, setApplied] = useState(false);
   const [rejected, setRejected] = useState(false);
+  const [staleWarning, setStaleWarning] = useState<{
+    message: string;
+    originalMessage: string;
+  } | null>(null);
   const [detailsChange, setDetailsChange] = useState<ProposedChange | null>(null);
   const [error, setError] = useState('');
 
@@ -65,6 +74,7 @@ export function DisruptionCentrePage() {
     setResult(null);
     setApplied(false);
     setRejected(false);
+    setStaleWarning(null);
     setAnalysing(true);
 
     try {
@@ -86,12 +96,21 @@ export function DisruptionCentrePage() {
   const handleConfirm = async () => {
     if (!result) return;
     setConfirming(true);
+    setStaleWarning(null);
     try {
       const res = await api.confirmDisruption(result.disruption.id);
       setApplied(true);
       showToast('Timetable Updated!', res.message, 'success');
     } catch (err) {
-      showToast('Could Not Apply', err instanceof Error ? err.message : 'Error applying changes.', 'error');
+      if (err instanceof ApiError && err.code === 'STALE_PROPOSAL') {
+        setStaleWarning({
+          message: err.message,
+          originalMessage: result.disruption.message,
+        });
+        showToast('Schedule Changed', 'This proposal is outdated. Recalculate to apply safely.', 'info');
+      } else {
+        showToast('Could Not Apply', err instanceof Error ? err.message : 'Error applying changes.', 'error');
+      }
     } finally {
       setConfirming(false);
     }
@@ -103,6 +122,7 @@ export function DisruptionCentrePage() {
     try {
       await api.rejectDisruption(result.disruption.id);
       setRejected(true);
+      setStaleWarning(null);
       showToast('Proposal Rejected', 'The live timetable was not modified.', 'info');
     } catch (err) {
       showToast('Action Failed', err instanceof Error ? err.message : 'Could not reject proposal.', 'error');
@@ -120,21 +140,31 @@ export function DisruptionCentrePage() {
     }
   };
 
+  const allResourceNames = result
+    ? [
+        result.parsed.resourceName,
+        ...(result.parsed.additionalResources?.map((r) => r.resourceName) ?? []),
+      ].filter(Boolean)
+    : [];
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EAF3FF] px-3 py-1 text-xs font-bold text-[#397FC1]">
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EAF3FF] px-3 py-1 text-xs font-bold text-[#2B679E]">
             <Sparkles className="h-3.5 w-3.5" /> AI Disruption Centre
           </span>
           <h1 className="mt-2.5 text-2xl font-extrabold text-[#193451] sm:text-3xl">
             What’s disrupting today’s schedule?
           </h1>
-          <p className="mt-1 text-sm text-[#71839B]">
-            Describe the problem in everyday language. ClassRescue will find a solution.
+          <p className="mt-1 text-sm text-[#51637A]">
+            Describe the problem in everyday language. ClassRescue finds a verified clash-free recovery.
           </p>
         </div>
+        {result?.scheduleVersion !== undefined && (
+          <Badge variant="neutral">Schedule v{result.scheduleVersion}</Badge>
+        )}
       </div>
 
       {/* Input Card */}
@@ -150,19 +180,19 @@ export function DisruptionCentrePage() {
             setMessage(e.target.value);
             if (error) setError('');
           }}
-          placeholder="Example: Patil sir is unavailable after 11 AM..."
-          className="w-full resize-none rounded-2xl border border-[#CFE4FF] bg-[#F4F8FF] p-4 text-base text-[#193451] placeholder:text-[#71839B]/75 focus:border-[#397FC1] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#397FC1]/15"
+          placeholder="Example: Patil sir is on leave after 11."
+          className="w-full resize-none rounded-2xl border border-[#CFE4FF] bg-[#F4F8FF] p-4 text-base text-[#193451] placeholder:text-[#51637A]/70 focus:border-[#2F6FA9] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#2F6FA9]/15"
         />
 
         {/* Quick Scenario Chips */}
         <div className="mt-4 flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-[#71839B]">Try scenario:</span>
+          <span className="text-xs font-semibold text-[#51637A]">Try scenario:</span>
           {PROMPT_CHIPS.map((chip) => (
             <button
               key={chip.label}
               type="button"
               onClick={() => setMessage(chip.prompt)}
-              className="rounded-full border border-[#CFE4FF] bg-[#EAF3FF]/70 px-3 py-1.5 text-xs font-semibold text-[#193451] transition hover:border-[#397FC1] hover:bg-[#CFE4FF]/70 cursor-pointer"
+              className="rounded-full border border-[#CFE4FF] bg-[#EAF3FF]/70 px-3 py-1.5 text-xs font-semibold text-[#193451] transition hover:border-[#2F6FA9] hover:bg-[#CFE4FF]/70 cursor-pointer"
             >
               {chip.label}
             </button>
@@ -170,20 +200,44 @@ export function DisruptionCentrePage() {
         </div>
 
         {error && (
-          <div className="mt-4 rounded-xl bg-[#FFE4E4] px-3.5 py-2.5 text-xs font-semibold text-[#991B1B]">
+          <div className="mt-4 flex items-center gap-2 rounded-xl bg-[#FFE4E4] px-3.5 py-2.5 text-xs font-semibold text-[#991B1B]">
+            <AlertCircle className="h-4 w-4 shrink-0" />
             {error}
           </div>
         )}
 
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-[#71839B]">
-            Nothing in the database is changed until you explicitly click <strong className="text-[#193451]">Confirm and Apply Changes</strong>.
+          <p className="text-xs text-[#51637A]">
+            Nothing in the database is changed until you explicitly click{' '}
+            <strong className="text-[#193451]">Confirm and Apply Changes</strong>.
           </p>
           <Button size="lg" loading={analysing} onClick={() => handleAnalyse()}>
             <Sparkles className="h-4 w-4" /> Analyse Disruption
           </Button>
         </div>
       </div>
+
+      {/* Stale Proposal Warning Banner */}
+      {staleWarning && (
+        <div className="cr-card border-[#f5dcb0] bg-[#FFF0D6]/70 p-5">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#92400E]" />
+              <div>
+                <h3 className="text-sm font-bold text-[#193451]">Proposal Outdated — Nothing Applied</h3>
+                <p className="mt-0.5 text-xs text-[#92400E]">{staleWarning.message}</p>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              loading={analysing}
+              onClick={() => handleAnalyse(staleWarning.originalMessage)}
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Recalculate Proposal
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Analysis Result */}
       {result && (
@@ -196,18 +250,24 @@ export function DisruptionCentrePage() {
           <div className="cr-card p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EAF3FF] pb-4">
               <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#EAF3FF] text-[#397FC1]">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#EAF3FF] text-[#2B679E]">
                   <Bot className="h-5 w-5" />
                 </div>
                 <div>
-                  <h2 className="text-base font-bold text-[#193451]">AI Interpretation</h2>
-                  <p className="text-xs text-[#71839B]">Structured extraction validated against database</p>
+                  <h2 className="text-base font-bold text-[#193451]">Interpreted Details</h2>
+                  <p className="text-xs text-[#51637A]">Schema-validated extraction matched against database</p>
                 </div>
               </div>
               <Badge variant={result.parsed.parserSource === 'gemini' ? 'blue' : 'warning'}>
-                {result.parsed.parserSource === 'gemini'
-                  ? 'Gemini AI Interpretation'
-                  : 'Deterministic Fallback Parser'}
+                {result.parsed.parserSource === 'gemini' ? (
+                  <>
+                    <Sparkles className="h-3 w-3" /> Gemini AI
+                  </>
+                ) : (
+                  <>
+                    <AlertTriangle className="h-3 w-3" /> Fallback parser
+                  </>
+                )}
               </Badge>
             </div>
 
@@ -219,19 +279,19 @@ export function DisruptionCentrePage() {
 
             <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-xl bg-[#F4F8FF] p-3">
-                <p className="text-[11px] font-semibold uppercase text-[#71839B]">Resource Type</p>
+                <p className="text-[11px] font-semibold uppercase text-[#51637A]">Resource Type</p>
                 <p className="mt-1 text-sm font-bold capitalize text-[#193451]">
                   {result.parsed.resourceType}
                 </p>
               </div>
               <div className="rounded-xl bg-[#F4F8FF] p-3">
-                <p className="text-[11px] font-semibold uppercase text-[#71839B]">Resource Name</p>
+                <p className="text-[11px] font-semibold uppercase text-[#51637A]">Resource Name</p>
                 <p className="mt-1 text-sm font-bold text-[#193451]">
-                  {result.parsed.resourceName || 'Unspecified'}
+                  {allResourceNames.length > 0 ? allResourceNames.join(', ') : 'Unspecified'}
                 </p>
               </div>
               <div className="rounded-xl bg-[#F4F8FF] p-3">
-                <p className="text-[11px] font-semibold uppercase text-[#71839B]">Affected Window</p>
+                <p className="text-[11px] font-semibold uppercase text-[#51637A]">Affected Window</p>
                 <p className="mt-1 text-sm font-bold text-[#193451]">
                   {result.parsed.unavailableFrom && result.parsed.unavailableUntil
                     ? `${formatTime12h(result.parsed.unavailableFrom)} – ${formatTime12h(result.parsed.unavailableUntil)}`
@@ -239,7 +299,7 @@ export function DisruptionCentrePage() {
                 </p>
               </div>
               <div className="rounded-xl bg-[#F4F8FF] p-3">
-                <p className="text-[11px] font-semibold uppercase text-[#71839B]">Reason</p>
+                <p className="text-[11px] font-semibold uppercase text-[#51637A]">Reason</p>
                 <p className="mt-1 text-sm font-bold text-[#193451]">{result.parsed.reason}</p>
               </div>
             </div>
@@ -297,128 +357,157 @@ export function DisruptionCentrePage() {
                   )}
                   <div>
                     <p className="text-sm font-bold text-[#193451]">{result.plan.summary}</p>
-                    <p className="mt-0.5 text-xs text-[#193451]/80">
+                    <p className="mt-0.5 text-xs text-[#193451]/85">
                       {result.plan.validationReport.summary}
                     </p>
                   </div>
                 </div>
-                {applied && <Badge variant="success">Applied to Live Timetable</Badge>}
-                {rejected && <Badge variant="neutral">Proposal Rejected</Badge>}
+                {applied && (
+                  <Badge variant="success">
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Applied to Live Timetable
+                  </Badge>
+                )}
+                {rejected && (
+                  <Badge variant="neutral">
+                    <XCircle className="h-3.5 w-3.5" /> Proposal Rejected
+                  </Badge>
+                )}
               </div>
 
               {/* Proposed Replacements */}
-              {result.plan.proposedChanges.map((change) => (
-                <div key={change.timetableId} className="cr-card p-5 sm:p-6">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-lg font-extrabold text-[#193451]">
-                        {change.className} · {change.subjectName}
-                      </h3>
-                      {change.isLab && <Badge variant="blue">Computer Lab</Badge>}
-                      {change.isRepair && <Badge variant="warning">Repairs Earlier Allocation</Badge>}
-                    </div>
-                    <Button variant="ghost" size="sm" onClick={() => setDetailsChange(change)}>
-                      View Details
-                    </Button>
-                  </div>
+              {result.plan.proposedChanges.map((change) => {
+                const expertiseVerified =
+                  change.subjectExpertiseVerified ??
+                  change.validationChecks.subjectExpertiseVerified ??
+                  !change.changedFields.includes('faculty');
 
-                  {/* Original vs Proposed Visual Comparison */}
-                  <div className="mt-4 grid items-stretch gap-4 md:grid-cols-[1fr_auto_1fr]">
-                    <div className="rounded-2xl border border-[#FFE4E4] bg-[#FFE4E4]/35 p-4">
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#991B1B]">
-                        Original Allocation
-                      </p>
-                      <p className="mt-2 text-base font-bold text-[#193451]">
-                        {formatShortRange(change.original.startTime, change.original.endTime)}
-                      </p>
-                      <p className="mt-1 text-sm text-[#193451]">
-                        Faculty: <strong>{change.original.facultyName}</strong>
-                      </p>
-                      <p className="text-sm text-[#193451]">
-                        Room: <strong>{change.original.roomName}</strong>
-                      </p>
+                return (
+                  <div key={change.timetableId} className="cr-card p-5 sm:p-6">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-lg font-extrabold text-[#193451]">
+                          {change.className} · {change.subjectName}
+                        </h3>
+                        {change.isLab && <Badge variant="blue">Computer Lab</Badge>}
+                        {change.isRepair && (
+                          <Badge variant="warning">
+                            <RefreshCw className="h-3 w-3" /> Repairs Earlier Allocation
+                          </Badge>
+                        )}
+                        {change.changedFields.includes('faculty') && !expertiseVerified && (
+                          <Badge variant="warning">
+                            <AlertTriangle className="h-3 w-3" /> Subject expertise not verified
+                          </Badge>
+                        )}
+                      </div>
+                      <Button variant="ghost" size="sm" onClick={() => setDetailsChange(change)}>
+                        View Details
+                      </Button>
                     </div>
 
-                    <div className="hidden items-center justify-center md:flex">
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#EAF3FF] text-[#397FC1]">
-                        <ArrowRight className="h-5 w-5" />
+                    {/* Original vs Proposed Visual Comparison */}
+                    <div className="mt-4 grid items-stretch gap-4 md:grid-cols-[1fr_auto_1fr]">
+                      <div className="rounded-2xl border border-[#FFE4E4] bg-[#FFE4E4]/35 p-4">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#991B1B]">
+                          Before (Current)
+                        </p>
+                        <p className="mt-2 text-base font-bold text-[#193451]">
+                          {formatShortRange(change.original.startTime, change.original.endTime)}
+                        </p>
+                        <p className="mt-1 text-sm text-[#193451]">
+                          Faculty: <strong>{change.original.facultyName}</strong>
+                        </p>
+                        <p className="text-sm text-[#193451]">
+                          Room: <strong>{change.original.roomName}</strong>
+                        </p>
+                      </div>
+
+                      <div className="hidden items-center justify-center md:flex">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#EAF3FF] text-[#2B679E]">
+                          <ArrowRight className="h-5 w-5" />
+                        </div>
+                      </div>
+
+                      <div className="rounded-2xl border border-[#b9e7ce] bg-[#DDF5E8]/45 p-4">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#166534]">
+                          After (Proposed)
+                        </p>
+                        <p className="mt-2 text-base font-bold text-[#193451]">
+                          {formatShortRange(change.updated.startTime, change.updated.endTime)}
+                          {change.changedFields.includes('time') && (
+                            <span className="ml-2 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#2B679E]">
+                              Time Changed
+                            </span>
+                          )}
+                        </p>
+                        <p className="mt-1 text-sm text-[#193451]">
+                          Faculty: <strong>{change.updated.facultyName}</strong>
+                          {change.changedFields.includes('faculty') && (
+                            <span className="ml-2 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#166534]">
+                              Replaced
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-sm text-[#193451]">
+                          Room: <strong>{change.updated.roomName}</strong>
+                          {change.changedFields.includes('room') && (
+                            <span className="ml-2 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#166534]">
+                              Moved
+                            </span>
+                          )}
+                        </p>
                       </div>
                     </div>
 
-                    <div className="rounded-2xl border border-[#b9e7ce] bg-[#DDF5E8]/45 p-4">
-                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#166534]">
-                        Proposed Replacement
-                      </p>
-                      <p className="mt-2 text-base font-bold text-[#193451]">
-                        {formatShortRange(change.updated.startTime, change.updated.endTime)}
-                        {change.changedFields.includes('time') && (
-                          <span className="ml-2 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#397FC1]">
-                            Time Changed
-                          </span>
-                        )}
-                      </p>
-                      <p className="mt-1 text-sm text-[#193451]">
-                        Faculty: <strong>{change.updated.facultyName}</strong>
-                        {change.changedFields.includes('faculty') && (
-                          <span className="ml-2 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#166534]">
-                            Replaced
-                          </span>
-                        )}
-                      </p>
-                      <p className="text-sm text-[#193451]">
-                        Room: <strong>{change.updated.roomName}</strong>
-                        {change.changedFields.includes('room') && (
-                          <span className="ml-2 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-[#166534]">
-                            Moved
-                          </span>
-                        )}
-                      </p>
+                    {/* Reason */}
+                    <div className="mt-4 rounded-xl bg-[#F4F8FF] p-3.5 text-sm leading-relaxed text-[#193451]">
+                      <span className="font-bold text-[#2B679E]">Reason: </span>
+                      {change.reason}
                     </div>
-                  </div>
 
-                  {/* Reason */}
-                  <div className="mt-4 rounded-xl bg-[#F4F8FF] p-3.5 text-sm leading-relaxed text-[#193451]">
-                    <span className="font-bold text-[#397FC1]">Reason: </span>
-                    {change.reason}
-                  </div>
+                    {/* Deterministic Check Pills */}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {[
+                        'No Faculty Clash',
+                        'No Class Clash',
+                        'No Room Clash',
+                        'Room Type Valid',
+                        'Availability Verified',
+                      ].map((check) => (
+                        <span
+                          key={check}
+                          className="inline-flex items-center gap-1 rounded-full bg-[#DDF5E8]/70 px-2.5 py-1 text-[11px] font-semibold text-[#166534]"
+                        >
+                          <CheckCircle2 className="h-3 w-3" /> {check}
+                        </span>
+                      ))}
+                      {change.changedFields.includes('faculty') && !expertiseVerified && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-[#FFF0D6] px-2.5 py-1 text-[11px] font-semibold text-[#92400E]">
+                          <AlertTriangle className="h-3 w-3" /> Subject expertise not verified
+                        </span>
+                      )}
+                    </div>
 
-                  {/* Deterministic Check Pills */}
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    {[
-                      'No Faculty Clash',
-                      'No Class Clash',
-                      'No Room Clash',
-                      'Room Type Valid',
-                      'Availability Verified',
-                    ].map((check) => (
-                      <span
-                        key={check}
-                        className="inline-flex items-center gap-1 rounded-full bg-[#DDF5E8]/70 px-2.5 py-1 text-[11px] font-semibold text-[#166534]"
+                    {/* Draft Notice Preview */}
+                    <div className="mt-4 flex flex-col gap-2 rounded-xl border border-[#CFE4FF] bg-[#EAF3FF]/45 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#2B679E]">
+                          <Bell className="h-3 w-3" /> Draft Student Notice
+                        </p>
+                        <p className="mt-1 text-xs leading-relaxed text-[#193451]">{change.noticeText}</p>
+                      </div>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="shrink-0"
+                        onClick={() => copyNotice(change.noticeText)}
                       >
-                        <CheckCircle2 className="h-3 w-3" /> {check}
-                      </span>
-                    ))}
-                  </div>
-
-                  {/* Draft Notice Preview */}
-                  <div className="mt-4 flex flex-col gap-2 rounded-xl border border-[#CFE4FF] bg-[#EAF3FF]/45 p-3.5 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0">
-                      <p className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#397FC1]">
-                        <Bell className="h-3 w-3" /> Draft Student Notice
-                      </p>
-                      <p className="mt-1 text-xs leading-relaxed text-[#193451]">{change.noticeText}</p>
+                        <Copy className="h-3.5 w-3.5" /> Copy
+                      </Button>
                     </div>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="shrink-0"
-                      onClick={() => copyNotice(change.noticeText)}
-                    >
-                      <Copy className="h-3.5 w-3.5" /> Copy
-                    </Button>
                   </div>
-                </div>
-              ))}
+                );
+              })}
 
               {/* Unresolvable Lectures */}
               {result.plan.unresolvableLectures.map((item) => (
@@ -432,7 +521,7 @@ export function DisruptionCentrePage() {
                         No Valid Replacement Found: {item.className} · {item.subjectName}
                       </h3>
                       <p className="mt-1 text-sm text-[#193451]">{item.reason}</p>
-                      <ul className="mt-3 space-y-1.5 text-xs text-[#193451]/85">
+                      <ul className="mt-3 space-y-1.5 text-xs text-[#193451]/90">
                         {item.blockedDetails.map((detail, idx) => (
                           <li key={idx} className="flex items-start gap-2">
                             <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#991B1B]" />
@@ -448,7 +537,7 @@ export function DisruptionCentrePage() {
               {/* Action Bar */}
               {result.plan.proposedChanges.length > 0 && !applied && !rejected && (
                 <div className="cr-card flex flex-wrap items-center justify-between gap-3 bg-white p-5">
-                  <p className="text-sm font-medium text-[#71839B]">
+                  <p className="text-sm font-medium text-[#51637A]">
                     Confirm to atomically update the database and save generated student notices.
                   </p>
                   <div className="flex flex-wrap items-center gap-3">
@@ -468,8 +557,8 @@ export function DisruptionCentrePage() {
                     <p className="text-sm font-bold text-[#166534]">
                       Schedule updated and saved to database!
                     </p>
-                    <p className="text-xs text-[#166534]/85">
-                      You can now submit another disruption (it will start from this latest timetable) or copy the student notices.
+                    <p className="text-xs text-[#166534]/90">
+                      You can now submit another disruption (it starts from this latest timetable) or copy the student notices.
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -497,24 +586,33 @@ export function DisruptionCentrePage() {
             <h3 className="text-lg font-extrabold text-[#193451]">
               Validation Breakdown · {detailsChange.className} {detailsChange.subjectName}
             </h3>
-            <p className="mt-1 text-xs text-[#71839B]">
+            <p className="mt-1 text-xs text-[#51637A]">
               Every constraint independently verified by the deterministic backend solver.
             </p>
             <div className="mt-4 space-y-2">
               {Object.entries({
-                'Faculty Clash Check': detailsChange.validationChecks.noFacultyClash,
-                'Class Clash Check': detailsChange.validationChecks.noClassClash,
-                'Room Clash Check': detailsChange.validationChecks.noRoomClash,
-                'Room Type Compatibility': detailsChange.validationChecks.roomTypeValid,
-                'Explicit Resource Availability': detailsChange.validationChecks.availabilityValid,
-                'Subject Qualification Match': detailsChange.validationChecks.subjectQualified,
-              }).map(([label, ok]) => (
+                'Faculty Clash Check': { ok: detailsChange.validationChecks.noFacultyClash, warn: false },
+                'Class Clash Check': { ok: detailsChange.validationChecks.noClassClash, warn: false },
+                'Room Clash Check': { ok: detailsChange.validationChecks.noRoomClash, warn: false },
+                'Room Type Compatibility': { ok: detailsChange.validationChecks.roomTypeValid, warn: false },
+                'Explicit Resource Availability': { ok: detailsChange.validationChecks.availabilityValid, warn: false },
+                'Subject Expertise Data': {
+                  ok: Boolean(
+                    detailsChange.subjectExpertiseVerified ??
+                      detailsChange.validationChecks.subjectExpertiseVerified ??
+                      !detailsChange.changedFields.includes('faculty')
+                  ),
+                  warn: true,
+                },
+              }).map(([label, state]) => (
                 <div
                   key={label}
                   className="flex items-center justify-between rounded-xl bg-[#F4F8FF] px-3.5 py-2.5 text-sm"
                 >
                   <span className="font-medium text-[#193451]">{label}</span>
-                  <Badge variant={ok ? 'success' : 'error'}>{ok ? 'Passed' : 'Failed'}</Badge>
+                  <Badge variant={state.ok ? 'success' : state.warn ? 'warning' : 'error'}>
+                    {state.ok ? 'Passed' : state.warn ? 'Not Verified' : 'Failed'}
+                  </Badge>
                 </div>
               ))}
             </div>

@@ -18,3 +18,4 @@ bootstrap().catch((err) => {
   console.error('[ClassRescue API] Fatal startup error:', err);
   process.exit(1);
 });
+

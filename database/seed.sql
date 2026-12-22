@@ -9,13 +9,13 @@
 --   public.resource_availability, public.timetable, public.subjects,
 --   public.classes, public.rooms, public.faculty CASCADE;
 
--- FACULTY
+-- FACULTY (no qualifications provided in source data — intentionally left empty)
 INSERT INTO public.faculty (id, name, title, department, email, qualified_subjects, status)
 VALUES
-  ('11111111-1111-4111-8111-111111111101', 'Patil', 'Prof.', 'Computer Engineering', 'patil@classrescue.edu', ARRAY['DSA'], 'active'),
-  ('11111111-1111-4111-8111-111111111102', 'Kulkarni', 'Prof.', 'Computer Engineering', 'kulkarni@classrescue.edu', ARRAY['DBMS Lab'], 'active'),
-  ('11111111-1111-4111-8111-111111111103', 'Joshi', 'Prof.', 'Computer Engineering', 'joshi@classrescue.edu', ARRAY['Maths'], 'active'),
-  ('11111111-1111-4111-8111-111111111104', 'Deshmukh', 'Prof.', 'Computer Engineering', 'deshmukh@classrescue.edu', ARRAY['DSA'], 'active')
+  ('11111111-1111-4111-8111-111111111101', 'Patil', 'Prof.', 'Computer Engineering', 'patil@classrescue.edu', ARRAY[]::TEXT[], 'active'),
+  ('11111111-1111-4111-8111-111111111102', 'Kulkarni', 'Prof.', 'Computer Engineering', 'kulkarni@classrescue.edu', ARRAY[]::TEXT[], 'active'),
+  ('11111111-1111-4111-8111-111111111103', 'Joshi', 'Prof.', 'Computer Engineering', 'joshi@classrescue.edu', ARRAY[]::TEXT[], 'active'),
+  ('11111111-1111-4111-8111-111111111104', 'Deshmukh', 'Prof.', 'Computer Engineering', 'deshmukh@classrescue.edu', ARRAY[]::TEXT[], 'active')
 ON CONFLICT (name) DO NOTHING;
 
 -- CLASSES
@@ -52,7 +52,7 @@ INSERT INTO public.timetable (id, schedule_date, start_time, end_time, class_id,
 VALUES
   (
     '55555555-5555-4555-8555-555555555501',
-    CURRENT_DATE, '10:00', '11:00',
+    (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE, '10:00', '11:00',
     '22222222-2222-4222-8222-222222222201', -- SY-A
     '33333333-3333-4333-8333-333333333301', -- DSA
     '11111111-1111-4111-8111-111111111101', -- Patil
@@ -61,7 +61,7 @@ VALUES
   ),
   (
     '55555555-5555-4555-8555-555555555502',
-    CURRENT_DATE, '11:00', '12:00',
+    (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE, '11:00', '12:00',
     '22222222-2222-4222-8222-222222222201', -- SY-A
     '33333333-3333-4333-8333-333333333302', -- DBMS Lab
     '11111111-1111-4111-8111-111111111102', -- Kulkarni
@@ -70,7 +70,7 @@ VALUES
   ),
   (
     '55555555-5555-4555-8555-555555555503',
-    CURRENT_DATE, '11:00', '12:00',
+    (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE, '11:00', '12:00',
     '22222222-2222-4222-8222-222222222202', -- SY-B
     '33333333-3333-4333-8333-333333333301', -- DSA
     '11111111-1111-4111-8111-111111111101', -- Patil
@@ -79,7 +79,7 @@ VALUES
   ),
   (
     '55555555-5555-4555-8555-555555555504',
-    CURRENT_DATE, '12:00', '13:00',
+    (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE, '12:00', '13:00',
     '22222222-2222-4222-8222-222222222202', -- SY-B
     '33333333-3333-4333-8333-333333333303', -- Maths
     '11111111-1111-4111-8111-111111111103', -- Joshi
@@ -92,9 +92,14 @@ ON CONFLICT (id) DO NOTHING;
 -- Joshi: 10–12 | Deshmukh: 11–1 | Kulkarni: 12–1 | Room 303: 10–1 | Lab 1: 12–1
 INSERT INTO public.resource_availability (id, resource_type, faculty_id, room_id, available_date, start_time, end_time, is_active, notes)
 VALUES
-  ('66666666-6666-4666-8666-666666666601', 'faculty', '11111111-1111-4111-8111-111111111103', NULL, CURRENT_DATE, '10:00', '12:00', TRUE, 'Free slot from official availability sheet'),
-  ('66666666-6666-4666-8666-666666666602', 'faculty', '11111111-1111-4111-8111-111111111104', NULL, CURRENT_DATE, '11:00', '13:00', TRUE, 'Free slot from official availability sheet'),
-  ('66666666-6666-4666-8666-666666666603', 'faculty', '11111111-1111-4111-8111-111111111102', NULL, CURRENT_DATE, '12:00', '13:00', TRUE, 'Free slot from official availability sheet'),
-  ('66666666-6666-4666-8666-666666666604', 'room', NULL, '44444444-4444-4444-8444-444444444403', CURRENT_DATE, '10:00', '13:00', TRUE, 'Room 303 free all morning'),
-  ('66666666-6666-4666-8666-666666666605', 'room', NULL, '44444444-4444-4444-8444-444444444404', CURRENT_DATE, '12:00', '13:00', TRUE, 'Lab 1 free 12:00–13:00 only')
+  ('66666666-6666-4666-8666-666666666601', 'faculty', '11111111-1111-4111-8111-111111111103', NULL, (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE, '10:00', '12:00', TRUE, 'Free slot from official availability sheet'),
+  ('66666666-6666-4666-8666-666666666602', 'faculty', '11111111-1111-4111-8111-111111111104', NULL, (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE, '11:00', '13:00', TRUE, 'Free slot from official availability sheet'),
+  ('66666666-6666-4666-8666-666666666603', 'faculty', '11111111-1111-4111-8111-111111111102', NULL, (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE, '12:00', '13:00', TRUE, 'Free slot from official availability sheet'),
+  ('66666666-6666-4666-8666-666666666604', 'room', NULL, '44444444-4444-4444-8444-444444444403', (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE, '10:00', '13:00', TRUE, 'Room 303 free all morning'),
+  ('66666666-6666-4666-8666-666666666605', 'room', NULL, '44444444-4444-4444-8444-444444444404', (NOW() AT TIME ZONE 'Asia/Kolkata')::DATE, '12:00', '13:00', TRUE, 'Lab 1 free 12:00–13:00 only')
 ON CONFLICT (id) DO NOTHING;
+
+-- INITIAL SCHEDULE VERSION (Asia/Kolkata day)
+INSERT INTO public.schedule_versions (schedule_date, version)
+VALUES ((NOW() AT TIME ZONE 'Asia/Kolkata')::DATE, 1)
+ON CONFLICT (schedule_date) DO NOTHING;

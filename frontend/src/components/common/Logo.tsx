@@ -34,3 +34,4 @@ export function Logo({ size = 'md', className, showTagline = false }: LogoProps)
     </div>
   );
 }
+

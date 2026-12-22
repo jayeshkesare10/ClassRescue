@@ -5,12 +5,13 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseWithFallback } from '../../ai/fallbackParser.js';
 import { LocalRepository } from '../../database/localRepository.js';
+import { StaleProposalError } from '../../database/repository.js';
 import { buildInitialSeedState } from '../../database/seedData.js';
 import { planReschedule } from '../engine.js';
-import { intervalsOverlap } from '../timeUtils.js';
+import { getTodayISODate, intervalsOverlap } from '../timeUtils.js';
 import { validateTimetable } from '../validator.js';
 
-describe('Time interval utilities', () => {
+describe('Time interval & Asia/Kolkata timezone utilities', () => {
   it('treats half-open adjacent intervals as non-overlapping', () => {
     assert.equal(intervalsOverlap('10:00', '11:00', '11:00', '12:00'), false);
     assert.equal(intervalsOverlap('11:00', '12:00', '12:00', '13:00'), false);
@@ -21,11 +22,20 @@ describe('Time interval utilities', () => {
     assert.equal(intervalsOverlap('11:00', '13:00', '12:00', '12:30'), true);
     assert.equal(intervalsOverlap('11:00', '12:00', '11:00', '12:00'), true);
   });
+
+  it('computes today ISO date in Asia/Kolkata (IST = UTC+5:30)', () => {
+    // 2026-12-22 20:00 UTC is 2026-12-23 01:30 IST
+    assert.equal(getTodayISODate(new Date('2026-12-22T20:00:00.000Z')), '2026-12-23');
+    assert.equal(getTodayISODate(new Date('2026-12-22T10:00:00.000Z')), '2026-12-22');
+  });
 });
 
-describe('ClassRescue Deterministic Scheduling Engine — Official AIgnite 2026 Scenarios', () => {
-  it('TEST 1: "Patil sir is on leave after 11." replaces SY-B DSA 11–12 with Deshmukh in Room 302', () => {
+describe('ClassRescue Deterministic Scheduling Engine — Official AIgnite 2026 Acceptance Tests (1–7)', () => {
+  it('TEST 1: "Patil sir is on leave after 11." replaces SY-B DSA 11–12 with Deshmukh in Room 302 and flags unverified expertise', () => {
     const state = buildInitialSeedState();
+    // Seed must NOT invent faculty qualifications
+    assert.ok(state.faculty.every((f) => f.qualifiedSubjects.length === 0));
+
     const parsed = parseWithFallback('Patil sir is on leave after 11.', state.faculty, state.rooms);
     assert.equal(parsed.requiresClarification, false);
     assert.equal(parsed.resourceType, 'faculty');
@@ -63,14 +73,26 @@ describe('ClassRescue Deterministic Scheduling Engine — Official AIgnite 2026 
     assert.equal(change.updated.endTime, '12:00');
     assert.equal(change.updated.facultyName, 'Deshmukh');
     assert.equal(change.updated.roomName, 'Room 302');
+    assert.equal(change.subjectExpertiseVerified, false);
+    assert.match(change.reason, /subject expertise not verified/i);
     assert.match(change.noticeText, /SY-B DSA/);
     assert.match(change.noticeText, /Deshmukh/);
+
+    // SY-A DSA 10–11 must remain unaffected
+    const syaDsa = plan.proposedTimetable.find((e) => e.className === 'SY-A' && e.subjectName === 'DSA')!;
+    assert.equal(syaDsa.facultyName, 'Patil');
+    assert.equal(syaDsa.isModified, false);
   });
 
   it('TEST 2: "Room 302 is unavailable from 11 AM to 1 PM." moves both lectures cleanly to Room 303', () => {
     const state = buildInitialSeedState();
-    const room302 = state.rooms.find((r) => r.displayName === 'Room 302')!;
+    const parsed = parseWithFallback('Room 302 is unavailable from 11 AM to 1 PM.', state.faculty, state.rooms);
+    assert.equal(parsed.requiresClarification, false);
+    assert.equal(parsed.resourceName, 'Room 302');
+    assert.equal(parsed.unavailableFrom, '11:00');
+    assert.equal(parsed.unavailableUntil, '13:00');
 
+    const room302 = state.rooms.find((r) => r.displayName === 'Room 302')!;
     const plan = planReschedule({
       currentTimetable: state.timetable,
       faculty: state.faculty,
@@ -92,12 +114,18 @@ describe('ClassRescue Deterministic Scheduling Engine — Official AIgnite 2026 
     assert.equal(plan.affectedLectures.length, 2);
     assert.equal(plan.validationReport.isValid, true);
     assert.ok(plan.proposedChanges.every((c) => c.updated.roomName === 'Room 303'));
+    assert.ok(plan.proposedChanges.every((c) => !c.changedFields.includes('time') && !c.changedFields.includes('faculty')));
   });
 
-  it('TEST 3: "Lab 2 computers are not working today." moves DBMS Lab to Lab 1 at 12–1 (NOT 11–12)', () => {
+  it('TEST 3: "Lab 2 computers are not working today." moves DBMS Lab to Lab 1 at 12–13 with Kulkarni', () => {
     const state = buildInitialSeedState();
-    const lab2 = state.rooms.find((r) => r.displayName === 'Lab 2')!;
+    const parsed = parseWithFallback('Lab 2 computers are not working today.', state.faculty, state.rooms);
+    assert.equal(parsed.requiresClarification, false);
+    assert.equal(parsed.resourceName, 'Lab 2');
+    assert.equal(parsed.unavailableFrom, '10:00');
+    assert.equal(parsed.unavailableUntil, '13:00');
 
+    const lab2 = state.rooms.find((r) => r.displayName === 'Lab 2')!;
     const plan = planReschedule({
       currentTimetable: state.timetable,
       faculty: state.faculty,
@@ -128,13 +156,12 @@ describe('ClassRescue Deterministic Scheduling Engine — Official AIgnite 2026 
     assert.equal(change.updated.facultyName, 'Kulkarni');
   });
 
-  it('TEST 4: Multi-disruption preserves first confirmed change and persists across restarts + supports undo', async () => {
-    const tmpFile = path.join(os.tmpdir(), `classrescue-test-${Date.now()}.json`);
+  it('TEST 4: Apply Test 1 then Test 3 → both changes persist clash-free across restarts + undo reverses only latest', async () => {
+    const tmpFile = path.join(os.tmpdir(), `classrescue-test4-${Date.now()}.json`);
     try {
       const repo = new LocalRepository(tmpFile);
       await repo.init();
 
-      // Disruption 1: Patil leave after 11
       const faculty = await repo.getFaculty();
       const rooms = await repo.getRooms();
       const classes = await repo.getClasses();
@@ -142,6 +169,10 @@ describe('ClassRescue Deterministic Scheduling Engine — Official AIgnite 2026 
       const patil = faculty.find((f) => f.name === 'Patil')!;
       const lab2 = rooms.find((r) => r.displayName === 'Lab 2')!;
 
+      const v0 = await repo.getScheduleVersion();
+      assert.equal(v0, 1);
+
+      // Disruption 1: Patil leave after 11
       const t0 = await repo.getTimetable();
       const plan1 = planReschedule({
         currentTimetable: t0,
@@ -176,29 +207,34 @@ describe('ClassRescue Deterministic Scheduling Engine — Official AIgnite 2026 
         clarificationQuestion: null,
         status: 'proposed',
         affectedCount: plan1.affectedLectures.length,
+        baseScheduleVersion: v0,
         proposedChanges: plan1.proposedChanges,
         unresolvableLectures: [],
         validationReport: plan1.validationReport,
         createdBy: 'Tester',
       });
 
-      await repo.applyRescheduleBatch({
+      const applied1 = await repo.applyRescheduleBatch({
         disruptionId: d1.id,
         disruptionMessage: d1.message,
         performedBy: 'Tester',
+        expectedScheduleVersion: v0,
         changes: plan1.proposedChanges,
         notices: [],
       });
+      assert.equal(applied1.scheduleVersion, 2);
 
       // Simulate restart by creating a new repo instance reading the same persisted file
       const repo2 = new LocalRepository(tmpFile);
       await repo2.init();
+      const v1 = await repo2.getScheduleVersion();
+      assert.equal(v1, 2);
       const t1 = await repo2.getTimetable();
       const sybDsa = t1.find((e) => e.className === 'SY-B' && e.subjectName === 'DSA')!;
       assert.equal(sybDsa.facultyName, 'Deshmukh');
       assert.equal(sybDsa.isModified, true);
 
-      // Disruption 2: Lab 2 PCs down today (must start from latest timetable t1!)
+      // Disruption 2: Lab 2 computers down today
       const activeBlocks = await repo2.getActiveUnavailabilityBlocks();
       const plan2 = planReschedule({
         currentTimetable: t1,
@@ -219,14 +255,8 @@ describe('ClassRescue Deterministic Scheduling Engine — Official AIgnite 2026 
       assert.equal(plan2.hasFullSolution, true);
       assert.equal(plan2.validationReport.isValid, true);
 
-      // Earlier change for SY-B DSA must stay Deshmukh!
-      const sybAfter2 = plan2.proposedTimetable.find(
-        (e) => e.className === 'SY-B' && e.subjectName === 'DSA'
-      )!;
-      assert.equal(sybAfter2.facultyName, 'Deshmukh');
-
       const d2 = await repo2.createDisruption({
-        message: 'Lab 2 PCs are down today.',
+        message: 'Lab 2 computers are not working today.',
         disruptionDate: t1[0].scheduleDate,
         resourceType: 'room',
         resourceName: 'Lab 2',
@@ -240,35 +270,49 @@ describe('ClassRescue Deterministic Scheduling Engine — Official AIgnite 2026 
         clarificationQuestion: null,
         status: 'proposed',
         affectedCount: plan2.affectedLectures.length,
+        baseScheduleVersion: v1,
         proposedChanges: plan2.proposedChanges,
         unresolvableLectures: [],
         validationReport: plan2.validationReport,
         createdBy: 'Tester',
       });
 
-      await repo2.applyRescheduleBatch({
+      const applied2 = await repo2.applyRescheduleBatch({
         disruptionId: d2.id,
         disruptionMessage: d2.message,
         performedBy: 'Tester',
+        expectedScheduleVersion: v1,
         changes: plan2.proposedChanges,
         notices: [],
       });
+      assert.equal(applied2.scheduleVersion, 3);
 
-      // Undo last change should restore DBMS Lab back to Lab 2 (11–12) while keeping SY-B DSA with Deshmukh
-      await repo2.undoLastBatch('Tester');
+      const t2 = await repo2.getTimetable();
+      assert.equal(t2.find((e) => e.className === 'SY-B' && e.subjectName === 'DSA')!.facultyName, 'Deshmukh');
+      assert.equal(t2.find((e) => e.subjectName === 'DBMS Lab')!.roomName, 'Lab 1');
+      assert.equal(t2.find((e) => e.subjectName === 'DBMS Lab')!.startTime, '12:00');
+
+      // Undo reverses only the latest change (DBMS Lab) and keeps SY-B DSA with Deshmukh
+      const undone = await repo2.undoLastBatch('Tester');
+      assert.equal(undone.scheduleVersion, 4);
       const tUndo = await repo2.getTimetable();
-      const dbmsUndo = tUndo.find((e) => e.subjectName === 'DBMS Lab')!;
-      const dsaUndo = tUndo.find((e) => e.className === 'SY-B' && e.subjectName === 'DSA')!;
-      assert.equal(dbmsUndo.roomName, 'Lab 2');
-      assert.equal(dbmsUndo.startTime, '11:00');
-      assert.equal(dsaUndo.facultyName, 'Deshmukh');
+      assert.equal(tUndo.find((e) => e.subjectName === 'DBMS Lab')!.roomName, 'Lab 2');
+      assert.equal(tUndo.find((e) => e.subjectName === 'DBMS Lab')!.startTime, '11:00');
+      assert.equal(tUndo.find((e) => e.className === 'SY-B' && e.subjectName === 'DSA')!.facultyName, 'Deshmukh');
     } finally {
       if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
     }
   });
 
-  it('TEST 5: Reports no valid solution when all computer labs are unavailable', () => {
+  it('TEST 5: "Lab 1 and Lab 2 are both down today." → clear no-solution for DBMS Lab; nothing changes', () => {
     const state = buildInitialSeedState();
+    const parsed = parseWithFallback('Lab 1 and Lab 2 are both down today.', state.faculty, state.rooms);
+    assert.equal(parsed.requiresClarification, false);
+    assert.equal(parsed.resourceType, 'room');
+    assert.equal(parsed.resourceName, 'Lab 1');
+    assert.equal(parsed.additionalResources?.length, 1);
+    assert.equal(parsed.additionalResources?.[0].resourceName, 'Lab 2');
+
     const lab1 = state.rooms.find((r) => r.displayName === 'Lab 1')!;
     const lab2 = state.rooms.find((r) => r.displayName === 'Lab 2')!;
 
@@ -278,24 +322,11 @@ describe('ClassRescue Deterministic Scheduling Engine — Official AIgnite 2026 
       rooms: state.rooms,
       classes: state.classes,
       availability: state.availability,
-      existingActiveBlocks: [
-        {
-          resourceType: 'room',
-          resourceId: lab1.id,
-          resourceName: 'Lab 1',
-          from: '10:00',
-          until: '13:00',
-          reason: 'Power outage',
-        },
+      existingActiveBlocks: [],
+      newBlocks: [
+        { resourceType: 'room', resourceId: lab1.id, resourceName: 'Lab 1', from: '10:00', until: '13:00', reason: parsed.reason },
+        { resourceType: 'room', resourceId: lab2.id, resourceName: 'Lab 2', from: '10:00', until: '13:00', reason: parsed.reason },
       ],
-      newBlock: {
-        resourceType: 'room',
-        resourceId: lab2.id,
-        resourceName: 'Lab 2',
-        from: '10:00',
-        until: '13:00',
-        reason: 'PCs down',
-      },
     });
 
     assert.equal(plan.hasFullSolution, false);
@@ -304,24 +335,165 @@ describe('ClassRescue Deterministic Scheduling Engine — Official AIgnite 2026 
     assert.equal(plan.unresolvableLectures[0].subjectName, 'DBMS Lab');
   });
 
-  it('TEST 6: Asks for clarification on ambiguous disruption messages', () => {
+  it('TEST 6: "Sir is not coming." → clarification question; nothing changes', () => {
     const state = buildInitialSeedState();
-    const p1 = parseWithFallback('Patil sir is on leave', state.faculty, state.rooms);
-    assert.equal(p1.requiresClarification, true);
-    assert.ok(p1.clarificationQuestion);
+    const pExact = parseWithFallback('Sir is not coming.', state.faculty, state.rooms);
+    assert.equal(pExact.requiresClarification, true);
+    assert.equal(pExact.resourceType, 'faculty');
+    assert.ok(pExact.clarificationQuestion);
 
-    const p2 = parseWithFallback('The lab has some issue today', state.faculty, state.rooms);
-    assert.equal(p2.requiresClarification, true);
-    assert.ok(p2.clarificationQuestion);
+    const pMissingTime = parseWithFallback('Patil sir is on leave', state.faculty, state.rooms);
+    assert.equal(pMissingTime.requiresClarification, true);
+    assert.ok(pMissingTime.clarificationQuestion);
 
-    const p3 = parseWithFallback('Someone is absent after 11', state.faculty, state.rooms);
-    assert.equal(p3.requiresClarification, true);
+    const pMissingLab = parseWithFallback('The lab has some issue today', state.faculty, state.rooms);
+    assert.equal(pMissingLab.requiresClarification, true);
+    assert.ok(pMissingLab.clarificationQuestion);
+  });
+
+  it('TEST 7: Confirming a stale proposal built on an older schedule version is rejected with StaleProposalError', async () => {
+    const tmpFile = path.join(os.tmpdir(), `classrescue-test7-${Date.now()}.json`);
+    try {
+      const repo = new LocalRepository(tmpFile);
+      await repo.init();
+
+      const faculty = await repo.getFaculty();
+      const rooms = await repo.getRooms();
+      const classes = await repo.getClasses();
+      const availability = await repo.getAvailability();
+      const t0 = await repo.getTimetable();
+      const patil = faculty.find((f) => f.name === 'Patil')!;
+      const lab2 = rooms.find((r) => r.displayName === 'Lab 2')!;
+
+      // Create TWO proposals both built against schedule version 1
+      const planA = planReschedule({
+        currentTimetable: t0,
+        faculty,
+        rooms,
+        classes,
+        availability,
+        existingActiveBlocks: [],
+        newBlock: { resourceType: 'faculty', resourceId: patil.id, resourceName: 'Patil', from: '11:00', until: '13:00', reason: 'Faculty leave' },
+      });
+      const planB = planReschedule({
+        currentTimetable: t0,
+        faculty,
+        rooms,
+        classes,
+        availability,
+        existingActiveBlocks: [],
+        newBlock: { resourceType: 'room', resourceId: lab2.id, resourceName: 'Lab 2', from: '10:00', until: '13:00', reason: 'PCs down' },
+      });
+
+      const dA = await repo.createDisruption({
+        message: 'Patil sir is on leave after 11.',
+        disruptionDate: t0[0].scheduleDate,
+        resourceType: 'faculty',
+        resourceName: 'Patil',
+        facultyId: patil.id,
+        roomId: null,
+        unavailableFrom: '11:00',
+        unavailableUntil: '13:00',
+        reason: 'Faculty leave',
+        parserSource: 'fallback',
+        requiresClarification: false,
+        clarificationQuestion: null,
+        status: 'proposed',
+        affectedCount: 1,
+        baseScheduleVersion: 1,
+        proposedChanges: planA.proposedChanges,
+        unresolvableLectures: [],
+        validationReport: planA.validationReport,
+        createdBy: 'Tester',
+      });
+
+      const dB = await repo.createDisruption({
+        message: 'Lab 2 computers are not working today.',
+        disruptionDate: t0[0].scheduleDate,
+        resourceType: 'room',
+        resourceName: 'Lab 2',
+        facultyId: null,
+        roomId: lab2.id,
+        unavailableFrom: '10:00',
+        unavailableUntil: '13:00',
+        reason: 'PCs down',
+        parserSource: 'fallback',
+        requiresClarification: false,
+        clarificationQuestion: null,
+        status: 'proposed',
+        affectedCount: 1,
+        baseScheduleVersion: 1,
+        proposedChanges: planB.proposedChanges,
+        unresolvableLectures: [],
+        validationReport: planB.validationReport,
+        createdBy: 'Tester',
+      });
+
+      // Apply proposal A → schedule moves to version 2
+      const appliedA = await repo.applyRescheduleBatch({
+        disruptionId: dA.id,
+        disruptionMessage: dA.message,
+        performedBy: 'Tester',
+        expectedScheduleVersion: 1,
+        changes: planA.proposedChanges,
+        notices: [],
+      });
+      assert.equal(appliedA.scheduleVersion, 2);
+
+      // Now try to confirm stale proposal B (built on version 1) → MUST reject with StaleProposalError
+      await assert.rejects(
+        () =>
+          repo.applyRescheduleBatch({
+            disruptionId: dB.id,
+            disruptionMessage: dB.message,
+            performedBy: 'Tester',
+            expectedScheduleVersion: 1,
+            changes: planB.proposedChanges,
+            notices: [],
+          }),
+        (err: unknown) => {
+          assert.ok(err instanceof StaleProposalError);
+          assert.equal(err.code, 'STALE_PROPOSAL');
+          assert.equal(err.expectedVersion, 1);
+          assert.equal(err.currentVersion, 2);
+          return true;
+        }
+      );
+
+      // Verify timetable still matches proposal A only (DBMS Lab untouched)
+      const after = await repo.getTimetable();
+      assert.equal(after.find((e) => e.subjectName === 'DBMS Lab')!.roomName, 'Lab 2');
+      assert.equal(after.find((e) => e.className === 'SY-B' && e.subjectName === 'DSA')!.facultyName, 'Deshmukh');
+    } finally {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    }
+  });
+
+  it('Enforces qualifications ONLY when qualification data is explicitly added', () => {
+    const state = buildInitialSeedState();
+    // Explicitly mark ONLY Joshi as qualified for DSA
+    state.faculty.find((f) => f.name === 'Joshi')!.qualifiedSubjects = ['DSA'];
+    state.faculty.find((f) => f.name === 'Deshmukh')!.qualifiedSubjects = ['Maths'];
+
+    const patil = state.faculty.find((f) => f.name === 'Patil')!;
+    const plan = planReschedule({
+      currentTimetable: state.timetable,
+      faculty: state.faculty,
+      rooms: state.rooms,
+      classes: state.classes,
+      availability: state.availability,
+      existingActiveBlocks: [],
+      newBlock: { resourceType: 'faculty', resourceId: patil.id, resourceName: 'Patil', from: '11:00', until: '13:00', reason: 'Faculty leave' },
+    });
+
+    assert.equal(plan.hasFullSolution, true);
+    assert.equal(plan.proposedChanges[0].updated.facultyName, 'Joshi');
+    assert.equal(plan.proposedChanges[0].subjectExpertiseVerified, true);
   });
 
   it('Validator catches faculty, class, room clashes and lab-in-classroom mismatch', () => {
     const state = buildInitialSeedState();
     const broken = structuredClone(state.timetable);
-    // Put DBMS Lab into classroom Room 303 and collide with SY-B DSA at 11–12
     const room303 = state.rooms.find((r) => r.displayName === 'Room 303')!;
     broken[1].roomId = room303.id;
     broken[1].roomName = room303.displayName;

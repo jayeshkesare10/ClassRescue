@@ -6,6 +6,15 @@ import { getTodayISODate, normalizeTime } from '../scheduling/timeUtils.js';
 const GeminiOutputSchema = z.object({
   resourceType: z.enum(['faculty', 'room', 'unknown']),
   resourceName: z.string().nullable(),
+  additionalResources: z
+    .array(
+      z.object({
+        resourceType: z.enum(['faculty', 'room']),
+        resourceName: z.string().min(1),
+      })
+    )
+    .optional(),
+  date: z.string().nullable().optional(),
   unavailableFrom: z.string().nullable(),
   unavailableUntil: z.string().nullable(),
   reason: z.string().min(1),
@@ -25,6 +34,22 @@ const RESPONSE_JSON_SCHEMA = {
     resourceName: {
       type: ['string', 'null'],
       description: 'Exact matching faculty name or room display name from the provided lists, or null if ambiguous/unknown.',
+    },
+    additionalResources: {
+      type: 'array',
+      description: 'If more than one faculty or room is unavailable in the same message (e.g. "Lab 1 and Lab 2 are down"), put the extra ones here.',
+      items: {
+        type: 'object',
+        properties: {
+          resourceType: { type: 'string', enum: ['faculty', 'room'] },
+          resourceName: { type: 'string' },
+        },
+        required: ['resourceType', 'resourceName'],
+      },
+    },
+    date: {
+      type: ['string', 'null'],
+      description: 'ISO date YYYY-MM-DD in Asia/Kolkata if specified, or null for today.',
     },
     unavailableFrom: {
       type: ['string', 'null'],
@@ -142,9 +167,12 @@ Rules:
   return {
     resourceType: validated.resourceType,
     resourceName: validated.resourceName,
+    ...(validated.additionalResources && validated.additionalResources.length > 0
+      ? { additionalResources: validated.additionalResources }
+      : {}),
     unavailableFrom,
     unavailableUntil,
-    date: getTodayISODate(),
+    date: validated.date && /^\d{4}-\d{2}-\d{2}$/.test(validated.date) ? validated.date : getTodayISODate(),
     reason: validated.reason,
     requiresClarification: validated.requiresClarification,
     clarificationQuestion: validated.clarificationQuestion ?? null,
@@ -152,3 +180,4 @@ Rules:
     parserSource: 'gemini',
   };
 }
+

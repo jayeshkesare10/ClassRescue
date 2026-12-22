@@ -111,3 +111,4 @@ export async function requireAuth(
 
   res.status(401).json({ error: 'Invalid or expired session. Please sign in again.' });
 }
+

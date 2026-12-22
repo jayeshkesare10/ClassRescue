@@ -22,6 +22,7 @@ export function formatShortRange(start: string, end: string): string {
 export function formatDateTime(iso: string): string {
   const d = new Date(iso);
   return d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
     day: 'numeric',
     month: 'short',
     hour: 'numeric',
@@ -31,6 +32,7 @@ export function formatDateTime(iso: string): string {
 
 export function formatTodayLabel(): string {
   return new Date().toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
     weekday: 'long',
     day: 'numeric',
     month: 'long',

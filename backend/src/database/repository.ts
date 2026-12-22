@@ -1,5 +1,6 @@
 import {
   ActiveUnavailabilityBlock,
+  AdditionalResourceRef,
   ClassRecord,
   DisruptionRecord,
   FacultyRecord,
@@ -14,10 +15,26 @@ import {
   ValidationReport,
 } from '../types/index.js';
 
+export class StaleProposalError extends Error {
+  public readonly code = 'STALE_PROPOSAL' as const;
+  public readonly expectedVersion: number;
+  public readonly currentVersion: number;
+
+  constructor(expectedVersion: number, currentVersion: number) {
+    super(
+      `This proposal was built on schedule version ${expectedVersion}, but the timetable is now at version ${currentVersion}. Please recalculate against the latest schedule.`
+    );
+    this.name = 'StaleProposalError';
+    this.expectedVersion = expectedVersion;
+    this.currentVersion = currentVersion;
+  }
+}
+
 export interface ApplyBatchInput {
   disruptionId: string;
   disruptionMessage: string;
   performedBy: string;
+  expectedScheduleVersion?: number;
   changes: ProposedChange[];
   notices: Array<{
     timetableId: string;
@@ -37,6 +54,7 @@ export interface CreateDisruptionInput {
   disruptionDate: string;
   resourceType: 'faculty' | 'room' | 'unknown';
   resourceName: string | null;
+  additionalResources?: AdditionalResourceRef[];
   facultyId: string | null;
   roomId: string | null;
   unavailableFrom: string | null;
@@ -47,6 +65,7 @@ export interface CreateDisruptionInput {
   clarificationQuestion: string | null;
   status: DisruptionRecord['status'];
   affectedCount: number;
+  baseScheduleVersion?: number;
   proposedChanges: ProposedChange[];
   unresolvableLectures: UnresolvableLecture[];
   validationReport?: ValidationReport;
@@ -65,6 +84,7 @@ export interface DataRepository {
   getTimetable(date?: string): Promise<TimetableEntry[]>;
   getAvailability(date?: string): Promise<ResourceAvailabilityRecord[]>;
   getActiveUnavailabilityBlocks(date?: string): Promise<ActiveUnavailabilityBlock[]>;
+  getScheduleVersion(date?: string): Promise<number>;
 
   // Resource management
   updateFacultyStatus(id: string, status: FacultyRecord['status']): Promise<FacultyRecord>;
@@ -87,8 +107,12 @@ export interface DataRepository {
   updateDisruptionStatus(id: string, status: DisruptionRecord['status']): Promise<DisruptionRecord>;
 
   // Atomic schedule modifications & rollback
-  applyRescheduleBatch(input: ApplyBatchInput): Promise<{ batchId: string; appliedCount: number }>;
-  undoLastBatch(performedBy: string): Promise<{ batchId: string; revertedCount: number; disruptionMessage: string }>;
+  applyRescheduleBatch(
+    input: ApplyBatchInput
+  ): Promise<{ batchId: string; appliedCount: number; scheduleVersion: number }>;
+  undoLastBatch(
+    performedBy: string
+  ): Promise<{ batchId: string; revertedCount: number; disruptionMessage: string; scheduleVersion: number }>;
 
   // History & Notifications
   getHistory(): Promise<HistoryRecord[]>;
@@ -98,3 +122,4 @@ export interface DataRepository {
   // Reset (demo/testing convenience)
   resetDemoData(): Promise<void>;
 }
+

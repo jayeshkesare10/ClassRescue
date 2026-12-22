@@ -17,6 +17,35 @@ import {
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/$/, '');
 const TOKEN_KEY = 'classrescue_auth_token';
 
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly code?: string;
+  public readonly data?: Record<string, unknown>;
+
+  constructor(message: string, status: number, data?: Record<string, unknown>) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = typeof data?.code === 'string' ? data.code : undefined;
+    this.data = data;
+  }
+}
+
+type WakeListener = (waking: boolean) => void;
+const wakeListeners = new Set<WakeListener>();
+let activeSlowRequests = 0;
+
+export function onServerWakeChange(listener: WakeListener): () => void {
+  wakeListeners.add(listener);
+  return () => {
+    wakeListeners.delete(listener);
+  };
+}
+
+function notifyWake(waking: boolean) {
+  wakeListeners.forEach((fn) => fn(waking));
+}
+
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
 }
@@ -39,11 +68,27 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers.Authorization = `Bearer ${token}`;
   }
 
+  let markedSlow = false;
+  const slowTimer = window.setTimeout(() => {
+    markedSlow = true;
+    activeSlowRequests += 1;
+    notifyWake(true);
+  }, 3500);
+
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, { ...options, headers });
   } catch {
-    throw new Error('Cannot reach ClassRescue API. Please verify the backend server is running.');
+    throw new ApiError(
+      'Cannot reach ClassRescue API. The server may still be waking up — please retry in a moment.',
+      0
+    );
+  } finally {
+    window.clearTimeout(slowTimer);
+    if (markedSlow) {
+      activeSlowRequests = Math.max(0, activeSlowRequests - 1);
+      if (activeSlowRequests === 0) notifyWake(false);
+    }
   }
 
   let data: any = null;
@@ -54,7 +99,11 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
 
   if (!res.ok) {
-    throw new Error(data?.error || `Request failed with status ${res.status}`);
+    throw new ApiError(
+      data?.error || `Request failed with status ${res.status}`,
+      res.status,
+      data ?? undefined
+    );
   }
 
   return data as T;
@@ -98,11 +147,13 @@ export const api = {
       entries: TimetableEntry[];
       totalCount: number;
       validation: ValidationReport;
+      scheduleVersion?: number;
       dataMode: string;
     }>(`/timetable${suffix}`);
   },
 
-  getDisruptions: () => request<{ disruptions: DisruptionRecord[] }>('/disruptions'),
+  getDisruptions: () =>
+    request<{ disruptions: DisruptionRecord[]; scheduleVersion?: number }>('/disruptions'),
 
   analyseDisruption: (message: string) =>
     request<AnalyseResponse>('/disruptions/analyse', {
@@ -111,23 +162,29 @@ export const api = {
     }),
 
   confirmDisruption: (id: string) =>
-    request<{ message: string; batchId: string; appliedCount: number; timetable: TimetableEntry[] }>(
-      `/disruptions/${id}/confirm`,
-      { method: 'POST' }
-    ),
+    request<{
+      message: string;
+      batchId: string;
+      appliedCount: number;
+      scheduleVersion?: number;
+      timetable: TimetableEntry[];
+    }>(`/disruptions/${id}/confirm`, { method: 'POST' }),
 
   rejectDisruption: (id: string) =>
     request<{ message: string; disruption: DisruptionRecord }>(`/disruptions/${id}/reject`, {
       method: 'POST',
     }),
 
-  getHistory: () => request<{ history: HistoryRecord[]; canUndo: boolean }>('/history'),
+  getHistory: () =>
+    request<{ history: HistoryRecord[]; canUndo: boolean; scheduleVersion?: number }>('/history'),
 
   undoLastChange: () =>
-    request<{ message: string; revertedCount: number; timetable: TimetableEntry[] }>(
-      '/history/undo',
-      { method: 'POST' }
-    ),
+    request<{
+      message: string;
+      revertedCount: number;
+      scheduleVersion?: number;
+      timetable: TimetableEntry[];
+    }>('/history/undo', { method: 'POST' }),
 
   resetDemoData: () => request<{ message: string }>('/demo/reset', { method: 'POST' }),
 

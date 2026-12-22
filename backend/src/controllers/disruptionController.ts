@@ -1,7 +1,8 @@
 import { Response } from 'express';
 import { z } from 'zod';
 import { parseDisruptionMessage } from '../ai/disruptionParser.js';
-import { getRepository } from '../database/index.js';
+import { getRepositoryForUser } from '../database/index.js';
+import { StaleProposalError } from '../database/repository.js';
 import { AuthenticatedRequest } from '../middleware/auth.js';
 import { HttpError } from '../middleware/errorHandler.js';
 import { planReschedule } from '../scheduling/engine.js';
@@ -12,18 +13,21 @@ const AnalyseSchema = z.object({
   message: z.string().trim().min(3, 'Please describe the disruption in a few words.').max(500),
 });
 
-export async function listDisruptions(_req: AuthenticatedRequest, res: Response): Promise<void> {
-  const repo = getRepository();
-  const disruptions = await repo.getDisruptions();
-  res.json({ disruptions });
+export async function listDisruptions(req: AuthenticatedRequest, res: Response): Promise<void> {
+  const repo = await getRepositoryForUser(req.user);
+  const [disruptions, scheduleVersion] = await Promise.all([
+    repo.getDisruptions(),
+    repo.getScheduleVersion(),
+  ]);
+  res.json({ disruptions, scheduleVersion });
 }
 
 export async function analyseDisruption(req: AuthenticatedRequest, res: Response): Promise<void> {
   const { message } = AnalyseSchema.parse(req.body);
-  const repo = getRepository();
+  const repo = await getRepositoryForUser(req.user);
 
-  // Always load the LATEST saved timetable and active disruption blocks
-  const [faculty, rooms, classes, timetable, availability, existingActiveBlocks] =
+  // Always load the LATEST saved timetable, schedule version, and active disruption blocks
+  const [faculty, rooms, classes, timetable, availability, existingActiveBlocks, scheduleVersion] =
     await Promise.all([
       repo.getFaculty(),
       repo.getRooms(),
@@ -31,6 +35,7 @@ export async function analyseDisruption(req: AuthenticatedRequest, res: Response
       repo.getTimetable(),
       repo.getAvailability(),
       repo.getActiveUnavailabilityBlocks(),
+      repo.getScheduleVersion(),
     ]);
 
   // STEP 1–4: AI language understanding + DB cross-validation
@@ -42,6 +47,7 @@ export async function analyseDisruption(req: AuthenticatedRequest, res: Response
       disruptionDate: parsed.date || getTodayISODate(),
       resourceType: parsed.resourceType,
       resourceName: parsed.resourceName,
+      additionalResources: parsed.additionalResources ?? [],
       facultyId: null,
       roomId: null,
       unavailableFrom: parsed.unavailableFrom,
@@ -52,6 +58,7 @@ export async function analyseDisruption(req: AuthenticatedRequest, res: Response
       clarificationQuestion: parsed.clarificationQuestion ?? 'Please provide more details about the disruption.',
       status: 'needs_clarification',
       affectedCount: 0,
+      baseScheduleVersion: scheduleVersion,
       proposedChanges: [],
       unresolvableLectures: [],
       createdBy: req.user?.fullName ?? 'Coordinator',
@@ -63,37 +70,73 @@ export async function analyseDisruption(req: AuthenticatedRequest, res: Response
       requiresClarification: true,
       clarificationQuestion: saved.clarificationQuestion,
       clarificationOptions: parsed.clarificationOptions ?? [],
+      scheduleVersion,
     });
     return;
   }
 
-  // Resolve exact DB entity ID
-  let resourceId: string | null = null;
+  // Resolve primary and any additional DB entity IDs (e.g. "Lab 1 and Lab 2 are both down today.")
   let facultyId: string | null = null;
   let roomId: string | null = null;
+  const newBlocks: ActiveUnavailabilityBlock[] = [];
 
   if (parsed.resourceType === 'faculty') {
     const f = faculty.find((x) => x.name.toLowerCase() === parsed.resourceName?.toLowerCase());
     if (!f) throw new HttpError(400, `Faculty member "${parsed.resourceName}" not found.`);
-    resourceId = f.id;
     facultyId = f.id;
+    newBlocks.push({
+      resourceType: 'faculty',
+      resourceId: f.id,
+      resourceName: f.name,
+      from: parsed.unavailableFrom!,
+      until: parsed.unavailableUntil!,
+      reason: parsed.reason,
+    });
   } else if (parsed.resourceType === 'room') {
     const r = rooms.find((x) => x.displayName.toLowerCase() === parsed.resourceName?.toLowerCase());
     if (!r) throw new HttpError(400, `Room "${parsed.resourceName}" not found.`);
-    resourceId = r.id;
     roomId = r.id;
+    newBlocks.push({
+      resourceType: 'room',
+      resourceId: r.id,
+      resourceName: r.displayName,
+      from: parsed.unavailableFrom!,
+      until: parsed.unavailableUntil!,
+      reason: parsed.reason,
+    });
   } else {
     throw new HttpError(400, 'Could not determine affected resource type.');
   }
 
-  const newBlock: ActiveUnavailabilityBlock = {
-    resourceType: parsed.resourceType,
-    resourceId,
-    resourceName: parsed.resourceName!,
-    from: parsed.unavailableFrom!,
-    until: parsed.unavailableUntil!,
-    reason: parsed.reason,
-  };
+  if (parsed.additionalResources && parsed.additionalResources.length > 0) {
+    for (const extra of parsed.additionalResources) {
+      if (extra.resourceType === 'faculty') {
+        const f = faculty.find((x) => x.name.toLowerCase() === extra.resourceName.toLowerCase());
+        if (f && !newBlocks.some((b) => b.resourceType === 'faculty' && b.resourceId === f.id)) {
+          newBlocks.push({
+            resourceType: 'faculty',
+            resourceId: f.id,
+            resourceName: f.name,
+            from: parsed.unavailableFrom!,
+            until: parsed.unavailableUntil!,
+            reason: parsed.reason,
+          });
+        }
+      } else {
+        const r = rooms.find((x) => x.displayName.toLowerCase() === extra.resourceName.toLowerCase());
+        if (r && !newBlocks.some((b) => b.resourceType === 'room' && b.resourceId === r.id)) {
+          newBlocks.push({
+            resourceType: 'room',
+            resourceId: r.id,
+            resourceName: r.displayName,
+            from: parsed.unavailableFrom!,
+            until: parsed.unavailableUntil!,
+            reason: parsed.reason,
+          });
+        }
+      }
+    }
+  }
 
   // STEP 5–8: Deterministic scheduling engine + full-timetable validation
   const plan = planReschedule({
@@ -103,7 +146,7 @@ export async function analyseDisruption(req: AuthenticatedRequest, res: Response
     classes,
     availability,
     existingActiveBlocks,
-    newBlock,
+    newBlocks,
   });
 
   const status =
@@ -118,6 +161,7 @@ export async function analyseDisruption(req: AuthenticatedRequest, res: Response
     disruptionDate: parsed.date || getTodayISODate(),
     resourceType: parsed.resourceType,
     resourceName: parsed.resourceName,
+    additionalResources: parsed.additionalResources ?? [],
     facultyId,
     roomId,
     unavailableFrom: parsed.unavailableFrom,
@@ -128,6 +172,7 @@ export async function analyseDisruption(req: AuthenticatedRequest, res: Response
     clarificationQuestion: null,
     status,
     affectedCount: plan.affectedLectures.length,
+    baseScheduleVersion: scheduleVersion,
     proposedChanges: plan.proposedChanges,
     unresolvableLectures: plan.unresolvableLectures,
     validationReport: plan.validationReport,
@@ -140,12 +185,13 @@ export async function analyseDisruption(req: AuthenticatedRequest, res: Response
     requiresClarification: false,
     plan,
     currentTimetable: timetable,
+    scheduleVersion,
   });
 }
 
 export async function confirmDisruption(req: AuthenticatedRequest, res: Response): Promise<void> {
   const id = String(req.params.id);
-  const repo = getRepository();
+  const repo = await getRepositoryForUser(req.user);
 
   const disruption = await repo.getDisruptionById(id);
   if (!disruption) throw new HttpError(404, 'Disruption proposal not found.');
@@ -171,26 +217,42 @@ export async function confirmDisruption(req: AuthenticatedRequest, res: Response
     newRoom: change.updated.roomName,
   }));
 
-  const result = await repo.applyRescheduleBatch({
-    disruptionId: disruption.id,
-    disruptionMessage: disruption.message,
-    performedBy: req.user?.fullName ?? 'Coordinator',
-    changes: disruption.proposedChanges,
-    notices,
-  });
+  try {
+    const result = await repo.applyRescheduleBatch({
+      disruptionId: disruption.id,
+      disruptionMessage: disruption.message,
+      performedBy: req.user?.fullName ?? 'Coordinator',
+      expectedScheduleVersion: disruption.baseScheduleVersion,
+      changes: disruption.proposedChanges,
+      notices,
+    });
 
-  const updatedTimetable = await repo.getTimetable();
+    const updatedTimetable = await repo.getTimetable();
 
-  res.json({
-    message: `Applied ${result.appliedCount} rescheduled lecture${result.appliedCount === 1 ? '' : 's'} and generated student notices.`,
-    ...result,
-    timetable: updatedTimetable,
-  });
+    res.json({
+      message: `Applied ${result.appliedCount} rescheduled lecture${result.appliedCount === 1 ? '' : 's'} and generated student notices.`,
+      ...result,
+      timetable: updatedTimetable,
+    });
+  } catch (err) {
+    if (err instanceof StaleProposalError) {
+      res.status(409).json({
+        error: err.message,
+        code: err.code,
+        expectedVersion: err.expectedVersion,
+        currentVersion: err.currentVersion,
+        canRecalculate: true,
+        originalMessage: disruption.message,
+      });
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function rejectDisruption(req: AuthenticatedRequest, res: Response): Promise<void> {
   const id = String(req.params.id);
-  const repo = getRepository();
+  const repo = await getRepositoryForUser(req.user);
   const disruption = await repo.getDisruptionById(id);
   if (!disruption) throw new HttpError(404, 'Disruption not found.');
   if (disruption.status === 'applied') {
